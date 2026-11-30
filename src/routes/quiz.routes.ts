@@ -8,5 +8,6 @@ quizRoutes.use(verifyAuth);
 
 quizRoutes.get('/my-attempts', quizController.getMyAttempts);
 quizRoutes.post('/simulate', quizController.simulateAttempt);
+quizRoutes.post('/generate', quizController.generateQuiz);
 
 export default quizRoutes;
