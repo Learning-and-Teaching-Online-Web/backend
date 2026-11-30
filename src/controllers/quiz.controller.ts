@@ -2,6 +2,11 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { quizRepository } from '../repositories/quiz.repository';
 import { prisma } from '../config/prisma';
+import {
+  quizService,
+  QuizServiceError,
+  type SubmitAnswerInput
+} from '../services/quiz.service';
 import { aiService, parseQuizAiResponse } from '../services/ai.service';
 import type { GeneratedQuizPayload, QuizDifficulty } from '../types/ai.types';
 
@@ -96,6 +101,71 @@ export const quizController = {
     } catch (error: any) {
       console.error('Error in simulateAttempt:', error);
       res.status(500).json({ success: false, error: error.message || error });
+    }
+  },
+
+  async submitQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawId = req.params.id;
+      const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
+      if (!quizId || quizId.trim() === '') {
+        res.status(400).json({ success: false, error: 'Thiếu mã bài kiểm tra (quizId)' });
+        return;
+      }
+
+      const body = req.body as {
+        answers?: unknown;
+        durationSeconds?: unknown;
+      };
+
+      if (!Array.isArray(body?.answers)) {
+        res.status(400).json({
+          success: false,
+          error: 'Danh sách câu trả lời (answers) phải là một mảng hợp lệ'
+        });
+        return;
+      }
+
+      const answers: SubmitAnswerInput[] = body.answers.filter(
+        (item): item is SubmitAnswerInput =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as Record<string, unknown>).question_id === 'string' &&
+          typeof (item as Record<string, unknown>).selected_option_id === 'string'
+      );
+
+      const durationSeconds =
+        typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
+          ? Math.max(0, Math.floor(body.durationSeconds))
+          : undefined;
+
+      let student = await quizRepository.findStudentProfileByUserId(userId);
+      if (!student) {
+        student = await quizRepository.createStudentProfile(userId);
+      }
+
+      const result = await quizService.submitQuiz({
+        quizId,
+        studentId: student.student_id,
+        answers,
+        durationSeconds
+      });
+
+      res.status(201).json({ success: true, data: result });
+    } catch (error: unknown) {
+      if (error instanceof QuizServiceError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      console.error('Error in submitQuiz:', error);
+      const message = error instanceof Error ? error.message : 'Lỗi hệ thống khi nộp bài kiểm tra';
+      res.status(500).json({ success: false, error: message });
     }
   },
 

@@ -1,4 +1,5 @@
 import type {
+  Prisma,
   Quiz,
   QuizOption,
   QuizQuestion,
@@ -72,12 +73,37 @@ export const quizRepository = {
     score: number;
     total_points: number;
     is_passed: boolean;
-    answers_json?: any;
+    answers_json?: Prisma.InputJsonValue;
     duration_seconds?: number;
     completed_at?: Date;
   }) {
     return await prisma.quizAttempt.create({
       data
+    });
+  },
+
+  async findQuizWithQuestionsById(quizId: string): Promise<SavedQuizWithQuestions | null> {
+    return await prisma.quiz.findUnique({
+      where: { quiz_id: quizId },
+      include: {
+        questions: {
+          orderBy: { order_index: 'asc' },
+          include: {
+            options: {
+              orderBy: { order_index: 'asc' }
+            }
+          }
+        }
+      }
+    });
+  },
+
+  async countAttemptsByStudentAndQuiz(studentId: string, quizId: string): Promise<number> {
+    return await prisma.quizAttempt.count({
+      where: {
+        student_id: studentId,
+        quiz_id: quizId
+      }
     });
   },
 
