@@ -1,4 +1,39 @@
+import type {
+  Quiz,
+  QuizOption,
+  QuizQuestion,
+  QuizQuestionType,
+  QuizStatus
+} from '@prisma/client';
 import { prisma } from '../config/prisma';
+import type { AiQuizQuestion } from '../types/ai.types';
+
+export interface SaveQuizQuestionInput extends AiQuizQuestion {
+  question_type?: QuizQuestionType;
+  points?: number;
+  order_index?: number;
+}
+
+export interface SaveQuizInput {
+  course_id: string;
+  title: string;
+  description?: string | null;
+  time_limit_minutes?: number | null;
+  max_attempts?: number;
+  passing_score?: number | null;
+  status?: QuizStatus;
+  generated_by_ai?: boolean;
+  ai_model_version?: string | null;
+  questions: SaveQuizQuestionInput[];
+}
+
+export interface SavedQuizQuestionWithOptions extends QuizQuestion {
+  options: QuizOption[];
+}
+
+export interface SavedQuizWithQuestions extends Quiz {
+  questions: SavedQuizQuestionWithOptions[];
+}
 
 export const quizRepository = {
   async findStudentProfileByUserId(userId: string) {
@@ -66,6 +101,69 @@ export const quizRepository = {
         passing_score: 5,
         status: 'published'
       }
+    });
+  },
+
+  /**
+   * [BE-D09] Lưu đề thi gồm 3 bảng Quiz -> QuizQuestion -> QuizOption trong cùng 1 Prisma Transaction.
+   * Nếu bất kỳ bước nào lỗi, toàn bộ transaction sẽ tự động rollback.
+   */
+  async saveQuizWithQuestions(input: SaveQuizInput): Promise<SavedQuizWithQuestions> {
+    return await prisma.$transaction(async (tx) => {
+      const createdQuiz = await tx.quiz.create({
+        data: {
+          course_id: input.course_id,
+          title: input.title,
+          description: input.description ?? null,
+          time_limit_minutes: input.time_limit_minutes ?? null,
+          max_attempts: input.max_attempts ?? 1,
+          passing_score: input.passing_score ?? null,
+          status: input.status ?? 'draft',
+          generated_by_ai: input.generated_by_ai ?? false,
+          ai_model_version: input.ai_model_version ?? null
+        }
+      });
+
+      const savedQuestions: SavedQuizQuestionWithOptions[] = [];
+
+      for (let qIndex = 0; qIndex < input.questions.length; qIndex++) {
+        const questionInput = input.questions[qIndex];
+        const createdQuestion = await tx.quizQuestion.create({
+          data: {
+            quiz_id: createdQuiz.quiz_id,
+            question_text: questionInput.question_text,
+            question_type: questionInput.question_type ?? 'multiple_choice',
+            explanation: questionInput.explanation ?? null,
+            points: questionInput.points ?? 1,
+            order_index: questionInput.order_index ?? qIndex
+          }
+        });
+
+        const savedOptions: QuizOption[] = [];
+
+        for (let oIndex = 0; oIndex < questionInput.options.length; oIndex++) {
+          const optionInput = questionInput.options[oIndex];
+          const createdOption = await tx.quizOption.create({
+            data: {
+              question_id: createdQuestion.question_id,
+              content: optionInput.content,
+              is_correct: optionInput.is_correct,
+              order_index: oIndex
+            }
+          });
+          savedOptions.push(createdOption);
+        }
+
+        savedQuestions.push({
+          ...createdQuestion,
+          options: savedOptions
+        });
+      }
+
+      return {
+        ...createdQuiz,
+        questions: savedQuestions
+      };
     });
   }
 };
