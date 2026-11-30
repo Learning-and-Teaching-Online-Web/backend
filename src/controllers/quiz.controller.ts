@@ -2,10 +2,17 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { quizRepository } from '../repositories/quiz.repository';
 import { prisma } from '../config/prisma';
+import {
+  quizService,
+  QuizServiceError,
+  type SubmitAnswerInput
+} from '../services/quiz.service';
 import { aiService, parseQuizAiResponse } from '../services/ai.service';
+import { env } from '../config/env';
 import type { GeneratedQuizPayload, QuizDifficulty } from '../types/ai.types';
 
 interface GenerateQuizRequestBody {
+  courseId?: unknown;
   topic?: unknown;
   difficulty?: unknown;
   numQuestions?: unknown;
@@ -99,19 +106,162 @@ export const quizController = {
     }
   },
 
+  async submitQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawId = req.params.id;
+      const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
+      if (!quizId || quizId.trim() === '') {
+        res.status(400).json({ success: false, error: 'Thiếu mã bài kiểm tra (quizId)' });
+        return;
+      }
+
+      const body = req.body as {
+        answers?: unknown;
+        durationSeconds?: unknown;
+      };
+
+      if (!Array.isArray(body?.answers)) {
+        res.status(400).json({
+          success: false,
+          error: 'Danh sách câu trả lời (answers) phải là một mảng hợp lệ'
+        });
+        return;
+      }
+
+      const answers: SubmitAnswerInput[] = body.answers.filter(
+        (item): item is SubmitAnswerInput =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as Record<string, unknown>).question_id === 'string' &&
+          typeof (item as Record<string, unknown>).selected_option_id === 'string'
+      );
+
+      const durationSeconds =
+        typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
+          ? Math.max(0, Math.floor(body.durationSeconds))
+          : undefined;
+
+      let student = await quizRepository.findStudentProfileByUserId(userId);
+      if (!student) {
+        student = await quizRepository.createStudentProfile(userId);
+      }
+
+      const result = await quizService.submitQuiz({
+        quizId,
+        studentId: student.student_id,
+        answers,
+        durationSeconds
+      });
+
+      res.status(201).json({ success: true, data: result });
+    } catch (error: unknown) {
+      if (error instanceof QuizServiceError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      console.error('Error in submitQuiz:', error);
+      const message = error instanceof Error ? error.message : 'Lỗi hệ thống khi nộp bài kiểm tra';
+      res.status(500).json({ success: false, error: message });
+    }
+  },
+
   /**
-   * [BE-D08] POST /api/quizzes/generate
-   * Sinh đề trắc nghiệm bằng Gemini AI.
+   * GET /api/quizzes/:id
+   * Lấy đề kiểm tra để học sinh làm bài (ẩn is_correct và explanation).
+   */
+  async getQuizForTaking(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawId = req.params.id;
+      const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
+      if (!quizId || !quizId.trim()) {
+        res.status(400).json({ success: false, error: 'Thiếu mã bài kiểm tra (quizId)' });
+        return;
+      }
+
+      const quiz = await quizRepository.findQuizWithQuestionsById(quizId.trim());
+      if (!quiz) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy bài kiểm tra' });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          quiz_id: quiz.quiz_id,
+          course_id: quiz.course_id,
+          title: quiz.title,
+          description: quiz.description,
+          time_limit_minutes: quiz.time_limit_minutes,
+          max_attempts: quiz.max_attempts,
+          passing_score: quiz.passing_score,
+          status: quiz.status,
+          generated_by_ai: quiz.generated_by_ai,
+          questions: quiz.questions.map((question) => ({
+            question_id: question.question_id,
+            quiz_id: question.quiz_id,
+            question_text: question.question_text,
+            question_type: question.question_type,
+            points: question.points,
+            order_index: question.order_index,
+            options: question.options.map((option) => ({
+              option_id: option.option_id,
+              question_id: option.question_id,
+              content: option.content,
+              order_index: option.order_index
+            }))
+          }))
+        }
+      });
+    } catch (error: unknown) {
+      console.error('Error in getQuizForTaking:', error);
+      const message = error instanceof Error ? error.message : 'Lỗi hệ thống khi tải bài kiểm tra.';
+      res.status(500).json({ success: false, error: message });
+    }
+  },
+
+  /**
+   * [BE-D08 + BE-D09] POST /api/quizzes/generate (alias: /generate-ai)
+   * Sinh đề trắc nghiệm bằng Gemini AI và lưu vào DB qua Prisma transaction để trả về quiz_id/question_id/option_id.
    */
   async generateQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const body = (req.body || {}) as GenerateQuizRequestBody;
-      const { topic, difficulty, numQuestions, courseTitle } = body;
+      const { courseId, topic, difficulty, numQuestions, courseTitle } = body;
 
       if (typeof topic !== 'string' || !topic.trim()) {
         res.status(400).json({
           success: false,
           error: 'Thiếu chủ đề bài kiểm tra (topic) hoặc topic không hợp lệ.'
+        });
+        return;
+      }
+
+      if (typeof courseId !== 'string' || !courseId.trim()) {
+        res.status(400).json({
+          success: false,
+          error: 'Thiếu mã khóa học (courseId) để lưu bài kiểm tra.'
+        });
+        return;
+      }
+
+      const trimmedCourseId = courseId.trim();
+      const course = await quizRepository.findCourseById(trimmedCourseId);
+      if (!course) {
+        res.status(404).json({
+          success: false,
+          error: 'Không tìm thấy khóa học tương ứng với courseId đã chọn.'
         });
         return;
       }
@@ -123,18 +273,40 @@ export const quizController = {
             ? Number(numQuestions)
             : 5;
 
+      const resolvedCourseTitle =
+        typeof courseTitle === 'string' && courseTitle.trim() ? courseTitle.trim() : course.title;
+
       const rawJson = await aiService.generateQuizRawJson({
         topic: topic.trim(),
         difficulty: normalizeDifficulty(difficulty),
         numQuestions: parsedNumQuestions,
-        courseTitle: typeof courseTitle === 'string' && courseTitle.trim() ? courseTitle.trim() : undefined
+        courseTitle: resolvedCourseTitle
       });
 
       const quizPayload: GeneratedQuizPayload = parseQuizAiResponse(rawJson);
+      if (!Array.isArray(quizPayload.questions) || quizPayload.questions.length === 0) {
+        res.status(502).json({
+          success: false,
+          error: 'AI không sinh được danh sách câu hỏi hợp lệ.'
+        });
+        return;
+      }
+
+      const savedQuiz = await quizRepository.saveQuizWithQuestions({
+        course_id: course.course_id,
+        title: quizPayload.title?.trim() || `Bài kiểm tra: ${topic.trim()}`,
+        description: `Đề thi trắc nghiệm AI chủ đề "${topic.trim()}"`,
+        max_attempts: 5,
+        passing_score: 5,
+        status: 'published',
+        generated_by_ai: true,
+        ai_model_version: env.geminiModel,
+        questions: quizPayload.questions
+      });
 
       res.status(200).json({
         success: true,
-        data: quizPayload
+        data: savedQuiz
       });
     } catch (error: unknown) {
       console.error('Error in generateQuiz:', error);

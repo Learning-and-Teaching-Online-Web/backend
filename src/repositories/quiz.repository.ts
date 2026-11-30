@@ -1,4 +1,5 @@
 import type {
+  Prisma,
   Quiz,
   QuizOption,
   QuizQuestion,
@@ -72,12 +73,47 @@ export const quizRepository = {
     score: number;
     total_points: number;
     is_passed: boolean;
-    answers_json?: any;
+    answers_json?: Prisma.InputJsonValue;
     duration_seconds?: number;
     completed_at?: Date;
   }) {
     return await prisma.quizAttempt.create({
       data
+    });
+  },
+
+  async findCourseById(courseId: string): Promise<{ course_id: string; title: string } | null> {
+    return await prisma.course.findUnique({
+      where: { course_id: courseId },
+      select: {
+        course_id: true,
+        title: true
+      }
+    });
+  },
+
+  async findQuizWithQuestionsById(quizId: string): Promise<SavedQuizWithQuestions | null> {
+    return await prisma.quiz.findUnique({
+      where: { quiz_id: quizId },
+      include: {
+        questions: {
+          orderBy: { order_index: 'asc' },
+          include: {
+            options: {
+              orderBy: { order_index: 'asc' }
+            }
+          }
+        }
+      }
+    });
+  },
+
+  async countAttemptsByStudentAndQuiz(studentId: string, quizId: string): Promise<number> {
+    return await prisma.quizAttempt.count({
+      where: {
+        student_id: studentId,
+        quiz_id: quizId
+      }
     });
   },
 
@@ -109,6 +145,16 @@ export const quizRepository = {
    * Nếu bất kỳ bước nào lỗi, toàn bộ transaction sẽ tự động rollback.
    */
   async saveQuizWithQuestions(input: SaveQuizInput): Promise<SavedQuizWithQuestions> {
+    if (!input.course_id || !input.course_id.trim()) {
+      throw new Error('course_id không được để trống khi lưu đề kiểm tra.');
+    }
+    if (!input.title || !input.title.trim()) {
+      throw new Error('title không được để trống khi lưu đề kiểm tra.');
+    }
+    if (!Array.isArray(input.questions) || input.questions.length === 0) {
+      throw new Error('Danh sách câu hỏi không được rỗng khi lưu đề kiểm tra.');
+    }
+
     return await prisma.$transaction(async (tx) => {
       const createdQuiz = await tx.quiz.create({
         data: {
