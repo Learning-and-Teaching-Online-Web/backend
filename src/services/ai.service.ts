@@ -1,6 +1,10 @@
 import { GoogleGenAI, Type, type GenerateContentConfig, type Schema } from '@google/genai';
 import { env } from '../config/env';
-import type { AiGenerationOptions, GenerateQuizPromptParams } from '../types/ai.types';
+import type {
+  AiGenerationOptions,
+  GeneratedQuizPayload,
+  GenerateQuizPromptParams
+} from '../types/ai.types';
 
 let cachedClient: GoogleGenAI | null = null;
 let cachedApiKey = '';
@@ -98,7 +102,47 @@ function buildConfig(
   return config;
 }
 
+/**
+ * Làm sạch chuỗi markdown (ví dụ ```json ... ```) và parse JSON đề thi từ AI một cách an toàn.
+ * Ném lỗi có kiểm soát nếu dữ liệu đầu vào rỗng, JSON bị cắt cụt, hoặc thiếu cấu trúc `questions`.
+ */
+export function parseQuizAiResponse(rawText: string): GeneratedQuizPayload {
+  if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+    throw new Error('[parseQuizAiResponse] Dữ liệu đầu vào từ AI rỗng hoặc không hợp lệ');
+  }
+
+  // Bước 1: Làm sạch markdown code block wrapper (```json ... ``` hoặc ``` ... ```)
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+
+  // Bước 2: Parse JSON có kiểm soát lỗi
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`[parseQuizAiResponse] JSON không hợp lệ từ AI response: ${message}`);
+  }
+
+  // Bước 3: Kiểm tra cấu trúc dữ liệu tối thiểu
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('[parseQuizAiResponse] Dữ liệu sau khi parse không phải là một JSON object');
+  }
+
+  const candidate = parsed as { questions?: unknown };
+  if (!Array.isArray(candidate.questions)) {
+    throw new Error('[parseQuizAiResponse] Dữ liệu thiếu trường "questions" hoặc sai cấu trúc');
+  }
+
+  return parsed as GeneratedQuizPayload;
+}
+
 export const aiService = {
+  parseQuizAiResponse,
+
   /**
    * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn.
    */
