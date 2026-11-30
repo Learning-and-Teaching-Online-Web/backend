@@ -28,4 +28,8 @@ export const env = {
         ? Number(process.env.ESCROW_PAYMENT_DEADLINE_MINUTES)
         : (Number(process.env.ESCROW_PAYMENT_DEADLINE_HOURS) || 48) * 60,
     escrowExpirationCheckIntervalMinutes: Number(process.env.ESCROW_EXPIRATION_CHECK_INTERVAL_MINUTES) || 15,
+
+    geminiApiKey: process.env.GEMINI_API_KEY || '',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
 };
