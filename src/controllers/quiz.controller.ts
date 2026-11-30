@@ -50,6 +50,38 @@ export const quizController = {
     }
   },
 
+  /**
+   * [BE-D11] GET /api/quizzes/attempts/:attemptId
+   * Lấy chi tiết bài thi đã nộp kèm đáp án đúng và lời giải thích (chỉ chủ sở hữu được xem).
+   */
+  async getAttemptDetail(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      if (typeof userId !== 'string' || userId.trim() === '') {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawAttemptId = req.params.attemptId;
+      const attemptId = Array.isArray(rawAttemptId) ? rawAttemptId[0] : rawAttemptId;
+      if (!attemptId || attemptId.trim() === '') {
+        res.status(400).json({ success: false, error: 'Thiếu mã lượt làm bài (attemptId)' });
+        return;
+      }
+
+      const detail = await quizService.getAttemptDetail(attemptId.trim(), userId);
+      res.status(200).json({ success: true, data: detail });
+    } catch (error: unknown) {
+      if (error instanceof QuizServiceError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      console.error('Error in getAttemptDetail:', error);
+      const message = error instanceof Error ? error.message : 'Lỗi hệ thống khi lấy chi tiết bài thi';
+      res.status(500).json({ success: false, error: message });
+    }
+  },
+
   async simulateAttempt(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const userId = req.user?.id;

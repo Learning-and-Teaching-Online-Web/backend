@@ -7,6 +7,7 @@ const quizRoutes = Router();
 quizRoutes.use(verifyAuth);
 
 quizRoutes.get('/my-attempts', quizController.getMyAttempts);
+quizRoutes.get('/attempts/:attemptId', quizController.getAttemptDetail);
 quizRoutes.post('/simulate', quizController.simulateAttempt);
 quizRoutes.post('/generate', quizController.generateQuiz);
 quizRoutes.post('/generate-ai', quizController.generateQuiz);

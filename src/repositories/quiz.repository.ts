@@ -36,6 +36,26 @@ export interface SavedQuizWithQuestions extends Quiz {
   questions: SavedQuizQuestionWithOptions[];
 }
 
+export type QuizAttemptDetailRecord = Prisma.QuizAttemptGetPayload<{
+  include: {
+    quiz: {
+      include: {
+        course: {
+          select: {
+            course_id: true;
+            title: true;
+          };
+        };
+        questions: {
+          include: {
+            options: true;
+          };
+        };
+      };
+    };
+  };
+}>;
+
 export const quizRepository = {
   async findStudentProfileByUserId(userId: string) {
     return await prisma.studentProfile.findUnique({
@@ -113,6 +133,35 @@ export const quizRepository = {
       where: {
         student_id: studentId,
         quiz_id: quizId
+      }
+    });
+  },
+
+  /**
+   * [BE-D11] Lấy chi tiết một lượt làm bài kèm thông tin đề thi, khóa học, câu hỏi, giải thích và đáp án.
+   */
+  async findAttemptDetailById(attemptId: string): Promise<QuizAttemptDetailRecord | null> {
+    return await prisma.quizAttempt.findUnique({
+      where: { attempt_id: attemptId },
+      include: {
+        quiz: {
+          include: {
+            course: {
+              select: {
+                course_id: true,
+                title: true
+              }
+            },
+            questions: {
+              orderBy: { order_index: 'asc' },
+              include: {
+                options: {
+                  orderBy: { order_index: 'asc' }
+                }
+              }
+            }
+          }
+        }
       }
     });
   },
