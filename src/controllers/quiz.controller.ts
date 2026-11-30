@@ -2,6 +2,24 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { quizRepository } from '../repositories/quiz.repository';
 import { prisma } from '../config/prisma';
+import { aiService, parseQuizAiResponse } from '../services/ai.service';
+import type { GeneratedQuizPayload, QuizDifficulty } from '../types/ai.types';
+
+interface GenerateQuizRequestBody {
+  topic?: unknown;
+  difficulty?: unknown;
+  numQuestions?: unknown;
+  courseTitle?: unknown;
+}
+
+const VALID_DIFFICULTIES: readonly QuizDifficulty[] = ['easy', 'medium', 'hard'];
+
+function normalizeDifficulty(value: unknown): QuizDifficulty {
+  if (typeof value === 'string' && VALID_DIFFICULTIES.includes(value as QuizDifficulty)) {
+    return value as QuizDifficulty;
+  }
+  return 'medium';
+}
 
 export const quizController = {
   async getMyAttempts(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -78,6 +96,53 @@ export const quizController = {
     } catch (error: any) {
       console.error('Error in simulateAttempt:', error);
       res.status(500).json({ success: false, error: error.message || error });
+    }
+  },
+
+  /**
+   * [BE-D08] POST /api/quizzes/generate
+   * Sinh đề trắc nghiệm bằng Gemini AI.
+   */
+  async generateQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const body = (req.body || {}) as GenerateQuizRequestBody;
+      const { topic, difficulty, numQuestions, courseTitle } = body;
+
+      if (typeof topic !== 'string' || !topic.trim()) {
+        res.status(400).json({
+          success: false,
+          error: 'Thiếu chủ đề bài kiểm tra (topic) hoặc topic không hợp lệ.'
+        });
+        return;
+      }
+
+      const parsedNumQuestions =
+        typeof numQuestions === 'number' && Number.isFinite(numQuestions)
+          ? numQuestions
+          : typeof numQuestions === 'string' && numQuestions.trim() !== '' && Number.isFinite(Number(numQuestions))
+            ? Number(numQuestions)
+            : 5;
+
+      const rawJson = await aiService.generateQuizRawJson({
+        topic: topic.trim(),
+        difficulty: normalizeDifficulty(difficulty),
+        numQuestions: parsedNumQuestions,
+        courseTitle: typeof courseTitle === 'string' && courseTitle.trim() ? courseTitle.trim() : undefined
+      });
+
+      const quizPayload: GeneratedQuizPayload = parseQuizAiResponse(rawJson);
+
+      res.status(200).json({
+        success: true,
+        data: quizPayload
+      });
+    } catch (error: unknown) {
+      console.error('Error in generateQuiz:', error);
+      const message = error instanceof Error ? error.message : 'Đã xảy ra lỗi khi sinh đề bài kiểm tra.';
+      res.status(500).json({
+        success: false,
+        error: message
+      });
     }
   }
 };
