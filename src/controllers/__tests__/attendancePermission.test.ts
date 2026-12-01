@@ -34,7 +34,9 @@ vi.mock('../../repositories/attendance.repository', () => ({
     findByScheduleAndStudent: vi.fn(),
     findAllBySchedule: vi.fn(),
     create: vi.fn(),
-    update: vi.fn()
+    update: vi.fn(),
+    findCourseSessionSummary: vi.fn(),
+    markCourseBookingsCompleted: vi.fn()
   }
 }));
 
@@ -163,6 +165,12 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
       STUDENT_2,
       STUDENT_3
     ]);
+    vi.mocked(attendanceRepository.findCourseSessionSummary).mockResolvedValue({
+      total_sessions: 8,
+      completed_count: 2,
+      active_remaining_count: 6
+    });
+    vi.mocked(attendanceRepository.markCourseBookingsCompleted).mockResolvedValue(1);
   });
 
   // =========================================================================
@@ -434,5 +442,91 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
 
     await classroomController.overrideAttendance(patchReq, patchRes);
     expect(patchRes._status).toBe(403);
+  });
+
+  // =========================================================================
+  // Auto-complete Course Bookings khi kết thúc đủ toàn bộ số buổi dạy
+  // =========================================================================
+  it('Chưa đủ số buổi completed (2/8 buổi) ➜ course_completed = false và KHÔNG chuyển Booking sang completed', async () => {
+    mockCourseScheduleFindUnique.mockResolvedValue({
+      schedule_id: SCHEDULE_ID,
+      course_id: COURSE_ID,
+      status: 'ongoing',
+      course: { course_id: COURSE_ID, tutor_id: TUTOR_ID, title: 'Toán 12 Nâng Cao' }
+    });
+    mockTutorProfileFindUnique.mockResolvedValue({
+      tutor_id: TUTOR_ID,
+      user_id: TUTOR_USER_ID
+    });
+    mockCourseScheduleUpdate.mockResolvedValue({
+      schedule_id: SCHEDULE_ID,
+      course_id: COURSE_ID,
+      status: 'completed'
+    });
+    vi.mocked(attendanceRepository.findAllBySchedule).mockResolvedValue([]);
+    vi.mocked(attendanceRepository.create).mockImplementation(async (data) =>
+      makeAttendanceRow(data.student_id, { status: data.status })
+    );
+    vi.mocked(attendanceRepository.findCourseSessionSummary).mockResolvedValue({
+      total_sessions: 8,
+      completed_count: 2,
+      active_remaining_count: 6
+    });
+
+    const req = {
+      user: { id: TUTOR_USER_ID, role: 'tutor' },
+      params: { scheduleId: SCHEDULE_ID },
+      body: { status: 'completed' }
+    } as unknown as AuthenticatedRequest;
+    const res = createMockResponse<{ new_status: string; course_completed?: boolean }>();
+
+    await classroomController.updateStatus(req, res);
+
+    expect(res._status).toBe(200);
+    expect(res._json.data?.new_status).toBe('completed');
+    expect(res._json.data?.course_completed).toBe(false);
+    expect(attendanceRepository.markCourseBookingsCompleted).not.toHaveBeenCalled();
+  });
+
+  it('Đã dạy đủ toàn bộ số buổi (8/8 buổi completed, còn 0 buổi upcoming/ongoing) ➜ trigger Booking sang completed để học viên được đánh giá', async () => {
+    mockCourseScheduleFindUnique.mockResolvedValue({
+      schedule_id: SCHEDULE_ID,
+      course_id: COURSE_ID,
+      status: 'ongoing',
+      course: { course_id: COURSE_ID, tutor_id: TUTOR_ID, title: 'Toán 12 Nâng Cao' }
+    });
+    mockTutorProfileFindUnique.mockResolvedValue({
+      tutor_id: TUTOR_ID,
+      user_id: TUTOR_USER_ID
+    });
+    mockCourseScheduleUpdate.mockResolvedValue({
+      schedule_id: SCHEDULE_ID,
+      course_id: COURSE_ID,
+      status: 'completed'
+    });
+    vi.mocked(attendanceRepository.findAllBySchedule).mockResolvedValue([]);
+    vi.mocked(attendanceRepository.create).mockImplementation(async (data) =>
+      makeAttendanceRow(data.student_id, { status: data.status })
+    );
+    vi.mocked(attendanceRepository.findCourseSessionSummary).mockResolvedValue({
+      total_sessions: 8,
+      completed_count: 8,
+      active_remaining_count: 0
+    });
+
+    const req = {
+      user: { id: TUTOR_USER_ID, role: 'tutor' },
+      params: { scheduleId: SCHEDULE_ID },
+      body: { status: 'completed' }
+    } as unknown as AuthenticatedRequest;
+    const res = createMockResponse<{ new_status: string; course_completed?: boolean }>();
+
+    await classroomController.updateStatus(req, res);
+
+    expect(res._status).toBe(200);
+    expect(res._json.data?.new_status).toBe('completed');
+    expect(res._json.data?.course_completed).toBe(true);
+    expect(attendanceRepository.markCourseBookingsCompleted).toHaveBeenCalledTimes(1);
+    expect(attendanceRepository.markCourseBookingsCompleted).toHaveBeenCalledWith(COURSE_ID);
   });
 });

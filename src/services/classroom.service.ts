@@ -216,9 +216,11 @@ export const classroomService = {
       data: { status: newStatus as any }
     });
 
-    // 7. Khi kết thúc buổi học (completed): đóng phiên mở & tự chốt vắng học viên chưa vào lớp
+    // 7. Khi kết thúc buổi học (completed): đóng phiên mở & tự chốt vắng, đồng thời kích hoạt hoàn thành khóa học nếu đã xong đủ số buổi
+    let courseCompleted = false;
     if (newStatus === 'completed') {
       await attendanceService.finalizeSessionAttendance(updated.schedule_id, updated.course_id);
+      courseCompleted = await attendanceService.checkAndCompleteCourseBookings(updated.course_id);
     }
 
     return {
@@ -226,6 +228,7 @@ export const classroomService = {
       course_id: updated.course_id,
       previous_status: currentStatus,
       new_status: newStatus,
+      course_completed: courseCompleted,
       updated_at: new Date()
     };
   }

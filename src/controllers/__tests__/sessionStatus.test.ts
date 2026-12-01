@@ -18,7 +18,8 @@ vi.mock('../../config/prisma', () => ({
 
 vi.mock('../../services/attendance.service', () => ({
   attendanceService: {
-    finalizeSessionAttendance: vi.fn().mockResolvedValue(undefined)
+    finalizeSessionAttendance: vi.fn().mockResolvedValue(undefined),
+    checkAndCompleteCourseBookings: vi.fn().mockResolvedValue(false)
   },
   AttendanceError: class AttendanceError extends Error {
     statusCode: number;
