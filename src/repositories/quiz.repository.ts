@@ -17,6 +17,7 @@ export interface SaveQuizQuestionInput extends AiQuizQuestion {
 
 export interface SaveQuizInput {
   course_id: string;
+  lesson_id?: string | null;
   title: string;
   description?: string | null;
   time_limit_minutes?: number | null;
@@ -26,6 +27,16 @@ export interface SaveQuizInput {
   generated_by_ai?: boolean;
   ai_model_version?: string | null;
   questions: SaveQuizQuestionInput[];
+}
+
+export interface QuizLessonContextRecord {
+  lesson_id: string;
+  course_id: string;
+  title: string;
+  description: string | null;
+  summary_status: string;
+  ai_summary: Prisma.JsonValue | null;
+  transcript: string | null;
 }
 
 export interface SavedQuizQuestionWithOptions extends QuizQuestion {
@@ -108,6 +119,21 @@ export const quizRepository = {
       select: {
         course_id: true,
         title: true
+      }
+    });
+  },
+
+  async findLessonForQuizById(lessonId: string): Promise<QuizLessonContextRecord | null> {
+    return await prisma.courseLesson.findUnique({
+      where: { lesson_id: lessonId },
+      select: {
+        lesson_id: true,
+        course_id: true,
+        title: true,
+        description: true,
+        summary_status: true,
+        ai_summary: true,
+        transcript: true
       }
     });
   },
@@ -208,6 +234,7 @@ export const quizRepository = {
       const createdQuiz = await tx.quiz.create({
         data: {
           course_id: input.course_id,
+          ...(input.lesson_id ? { lesson_id: input.lesson_id } : {}),
           title: input.title,
           description: input.description ?? null,
           time_limit_minutes: input.time_limit_minutes ?? null,

@@ -345,6 +345,16 @@ export const aiService = {
     const difficulty = params.difficulty || 'medium';
     const numQuestions = Math.min(Math.max(Number(params.numQuestions) || 5, 1), 30);
     const courseContext = params.courseTitle ? ` thuộc khóa học "${params.courseTitle}"` : '';
+    const lessonContext = params.lessonSummaryContext?.trim()
+      ? [
+          '',
+          params.lessonTitle ? `Bài giảng video: "${params.lessonTitle}"` : '',
+          'Nội dung tóm tắt bài học làm cơ sở ra câu hỏi (bám sát kiến thức trọng tâm bên dưới):',
+          params.lessonSummaryContext.trim()
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
 
     const prompt = [
       `Hãy tạo một đề kiểm tra trắc nghiệm gồm đúng ${numQuestions} câu hỏi bằng tiếng Việt về chủ đề "${topic}"${courseContext}.`,
@@ -353,7 +363,7 @@ export const aiService = {
       '- Mỗi câu hỏi có đúng 4 phương án trả lời (A, B, C, D tương ứng 4 phần tử trong options).',
       '- Mỗi câu chỉ có duy nhất 1 phương án đặt is_correct = true, 3 phương án còn lại là false.',
       '- Có explanation giải thích ngắn gọn, dễ hiểu vì sao đáp án đúng là chính xác.'
-    ].join('\n');
+    ].join('\n') + (lessonContext ? `\n${lessonContext}` : '');
 
     const client = getGeminiClient();
     const response = await client.models.generateContent({

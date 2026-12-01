@@ -1,4 +1,35 @@
+import { Prisma, type CourseLesson, type LessonSummaryStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import type {
+  LessonAiSummaryData,
+  PublicCourseLessonView
+} from '../types/lessonSummary.types';
+
+/**
+ * Loại bỏ `ai_summary` và `transcript` khỏi danh sách bài học trả về ở API public/listing,
+ * chỉ giữ lại trạng thái và cờ `has_ai_summary` [BE-SUM-02].
+ */
+export function sanitizeCourseLessonsForListing(
+  lessons: Array<Partial<CourseLesson>> | undefined | null
+): PublicCourseLessonView[] {
+  if (!Array.isArray(lessons)) return [];
+
+  return lessons.map((lesson) => ({
+    lesson_id: lesson.lesson_id || '',
+    course_id: lesson.course_id || '',
+    title: lesson.title || '',
+    description: lesson.description ?? null,
+    video_url: lesson.video_url || '',
+    order_index: lesson.order_index ?? 1,
+    summary_status: lesson.summary_status ?? 'none',
+    has_ai_summary: Boolean(lesson.ai_summary),
+    summary_error: lesson.summary_error ?? null,
+    summary_model: lesson.summary_model ?? null,
+    summary_updated_at: lesson.summary_updated_at ?? null,
+    created_at: lesson.created_at ?? new Date(),
+    updated_at: lesson.updated_at ?? new Date()
+  }));
+}
 
 function formatCourseUser(course: any) {
   if (!course) return course;
@@ -55,6 +86,7 @@ export const courseRepository = {
     const uniqueStudents = new Set(formatted.bookings?.map((b: any) => b.student_id));
     return {
       ...formatted,
+      lessons: sanitizeCourseLessonsForListing(formatted.lessons),
       price: Number(formatted.price),
       studentsCount: uniqueStudents.size
     };
@@ -131,6 +163,7 @@ export const courseRepository = {
       const uniqueStudents = new Set(formatted.bookings?.map((b: any) => b.student_id));
       return {
         ...formatted,
+        lessons: sanitizeCourseLessonsForListing(formatted.lessons),
         price: Number(formatted.price),
         studentsCount: uniqueStudents.size
       };
@@ -209,38 +242,131 @@ export const courseRepository = {
   },
 
   // CourseLesson CRUD
-  async addLesson(lessonData: { course_id: string; title: string; description?: string; video_url: string; order_index?: number }) {
-    const count = await (prisma.courseLesson as any).count({
+  async addLesson(lessonData: {
+    course_id: string;
+    title: string;
+    description?: string;
+    video_url: string;
+    order_index?: number;
+    summary_status?: LessonSummaryStatus;
+    summary_error?: string | null;
+  }) {
+    const count = await prisma.courseLesson.count({
       where: { course_id: lessonData.course_id }
     });
 
-    return await (prisma.courseLesson as any).create({
+    return await prisma.courseLesson.create({
       data: {
         course_id: lessonData.course_id,
         title: lessonData.title,
         description: lessonData.description || null,
         video_url: lessonData.video_url,
-        order_index: lessonData.order_index || (count + 1)
+        order_index: lessonData.order_index || count + 1,
+        ...(lessonData.summary_status ? { summary_status: lessonData.summary_status } : {}),
+        ...(lessonData.summary_error !== undefined
+          ? { summary_error: lessonData.summary_error }
+          : {})
       }
     });
   },
 
   async getLessonsByCourseId(courseId: string) {
-    return await (prisma.courseLesson as any).findMany({
+    const lessons = await prisma.courseLesson.findMany({
       where: { course_id: courseId },
       orderBy: { order_index: 'asc' }
     });
+    return sanitizeCourseLessonsForListing(lessons);
   },
 
-  async updateLesson(lessonId: string, lessonData: { title?: string; description?: string; video_url?: string; order_index?: number }) {
-    return await (prisma.courseLesson as any).update({
+  async findLessonById(lessonId: string): Promise<CourseLesson | null> {
+    return await prisma.courseLesson.findUnique({
+      where: { lesson_id: lessonId }
+    });
+  },
+
+  async updateLesson(
+    lessonId: string,
+    lessonData: {
+      title?: string;
+      description?: string;
+      video_url?: string;
+      order_index?: number;
+      summary_status?: LessonSummaryStatus;
+      summary_error?: string | null;
+    }
+  ) {
+    return await prisma.courseLesson.update({
       where: { lesson_id: lessonId },
       data: lessonData
     });
   },
 
+  async updateLessonSummary(
+    lessonId: string,
+    summaryData: {
+      ai_summary?: LessonAiSummaryData | null;
+      transcript?: string | null;
+      summary_status?: LessonSummaryStatus;
+      summary_error?: string | null;
+      summary_model?: string | null;
+      summary_updated_at?: Date;
+    }
+  ): Promise<CourseLesson> {
+    const updatePayload: Prisma.CourseLessonUpdateInput = {
+      updated_at: new Date(),
+      ...(summaryData.summary_status !== undefined
+        ? { summary_status: summaryData.summary_status }
+        : {}),
+      ...(summaryData.summary_error !== undefined
+        ? { summary_error: summaryData.summary_error }
+        : {}),
+      ...(summaryData.summary_model !== undefined
+        ? { summary_model: summaryData.summary_model }
+        : {}),
+      ...(summaryData.summary_updated_at !== undefined
+        ? { summary_updated_at: summaryData.summary_updated_at }
+        : {}),
+      ...(summaryData.transcript !== undefined ? { transcript: summaryData.transcript } : {}),
+      ...(summaryData.ai_summary !== undefined
+        ? {
+            ai_summary:
+              summaryData.ai_summary === null
+                ? Prisma.JsonNull
+                : (summaryData.ai_summary as unknown as Prisma.InputJsonValue)
+          }
+        : {})
+    };
+
+    return await prisma.courseLesson.update({
+      where: { lesson_id: lessonId },
+      data: updatePayload
+    });
+  },
+
+  async hasStudentCourseAccess(userId: string, courseId: string): Promise<boolean> {
+    const student = await prisma.studentProfile.findUnique({
+      where: { user_id: userId },
+      select: { student_id: true }
+    });
+    if (!student) return false;
+
+    const booking = await prisma.booking.findFirst({
+      where: {
+        student_id: student.student_id,
+        course_id: courseId,
+        OR: [
+          { payment_status: 'paid' },
+          { status: { in: ['confirmed', 'completed'] } }
+        ]
+      },
+      select: { booking_id: true }
+    });
+
+    return Boolean(booking);
+  },
+
   async deleteLesson(lessonId: string) {
-    return await (prisma.courseLesson as any).delete({
+    return await prisma.courseLesson.delete({
       where: { lesson_id: lessonId }
     });
   },

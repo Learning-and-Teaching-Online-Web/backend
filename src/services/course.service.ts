@@ -1,11 +1,156 @@
-import { courseRepository } from '../repositories/course.repository';
+import type { CourseLesson } from '@prisma/client';
+import {
+  courseRepository,
+  sanitizeCourseLessonsForListing
+} from '../repositories/course.repository';
 import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
+import { lessonSummaryService } from './lessonSummary.service';
 import {
   DayOfWeek,
   GenerateSessionsInput,
   SessionRecord
 } from '../types/course.types';
+import {
+  CourseServiceError,
+  type LessonAiSummaryData,
+  type LessonSummaryDetailResponse,
+  type LessonSummaryTimestamp,
+  type LocalTempMediaFile,
+  type TriggerSummarizeResponse,
+  type UpdateLessonSummaryPayload
+} from '../types/lessonSummary.types';
+
+export { CourseServiceError };
+
+export interface UploadedLessonMedia {
+  path: string;
+  mimetype: string;
+  originalname?: string;
+}
+
+export interface LessonMutationInput {
+  title?: string;
+  description?: string;
+  video_url?: string;
+  order_index?: number | string;
+  auto_summarize?: boolean | string;
+  duration_seconds?: number | string;
+}
+
+function parseBooleanFlag(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'true' || normalized === '1' || normalized === 'yes';
+  }
+  return false;
+}
+
+function toTempMediaFile(uploadedFile?: UploadedLessonMedia): LocalTempMediaFile | undefined {
+  if (!uploadedFile?.path) return undefined;
+  return {
+    filePath: uploadedFile.path,
+    mimeType: uploadedFile.mimetype || 'video/mp4',
+    displayName: uploadedFile.originalname,
+    cleanupTempFile: true
+  };
+}
+
+function dispatchBackgroundLessonSummary(params: {
+  lessonId: string;
+  title?: string;
+  videoUrl?: string;
+  tempFile?: LocalTempMediaFile;
+  durationSeconds?: number;
+}): void {
+  void lessonSummaryService
+    .processLessonSummary(params)
+    .catch((err: unknown) => {
+      console.error('[courseService] Background lesson summarization failed:', err);
+    });
+}
+
+function toPublicLessonView(lesson: CourseLesson) {
+  return sanitizeCourseLessonsForListing([lesson])[0];
+}
+
+function normalizeManualSummaryPayload(
+  payload: UpdateLessonSummaryPayload,
+  existingSummary: LessonAiSummaryData | null
+): {
+  ai_summary?: LessonAiSummaryData;
+  transcript?: string | null;
+} {
+  const sourceSummary = payload.ai_summary ?? {
+    overview: payload.overview,
+    key_points: payload.key_points,
+    keywords: payload.keywords,
+    timestamps: payload.timestamps
+  };
+
+  const hasSummaryFields =
+    payload.ai_summary !== undefined ||
+    payload.overview !== undefined ||
+    payload.key_points !== undefined ||
+    payload.keywords !== undefined ||
+    payload.timestamps !== undefined;
+
+  const hasTranscript = payload.transcript !== undefined;
+
+  if (!hasSummaryFields && !hasTranscript) {
+    throw new CourseServiceError(400, 'Cần cung cấp nội dung ai_summary hoặc transcript để cập nhật.');
+  }
+
+  let nextSummary: LessonAiSummaryData | undefined;
+  if (hasSummaryFields) {
+    const overview = (sourceSummary.overview ?? existingSummary?.overview ?? '').trim();
+    if (!overview) {
+      throw new CourseServiceError(400, 'Nội dung tóm tắt tổng quan (overview) không được để trống.');
+    }
+
+    const cleanStrings = (arr: unknown, fallback: string[]): string[] => {
+      if (arr === undefined) return fallback;
+      if (!Array.isArray(arr)) {
+        throw new CourseServiceError(400, 'Danh sách ý chính / từ khóa phải là một mảng chuỗi.');
+      }
+      return arr
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter(Boolean);
+    };
+
+    let timestamps: LessonSummaryTimestamp[] = existingSummary?.timestamps ?? [];
+    if (sourceSummary.timestamps !== undefined) {
+      if (!Array.isArray(sourceSummary.timestamps)) {
+        throw new CourseServiceError(400, 'Danh sách mốc thời gian (timestamps) không hợp lệ.');
+      }
+      timestamps = sourceSummary.timestamps
+        .filter((item) => Boolean(item && typeof item.title === 'string' && item.title.trim()))
+        .map((item) => ({
+          time: typeof item.time === 'string' && item.time.trim() ? item.time.trim() : '00:00',
+          title: item.title.trim(),
+          detail: typeof item.detail === 'string' ? item.detail.trim() : ''
+        }));
+    }
+
+    nextSummary = {
+      overview,
+      key_points: cleanStrings(sourceSummary.key_points, existingSummary?.key_points ?? []),
+      keywords: cleanStrings(sourceSummary.keywords, existingSummary?.keywords ?? []),
+      timestamps
+    };
+  }
+
+  return {
+    ...(nextSummary !== undefined ? { ai_summary: nextSummary } : {}),
+    ...(hasTranscript
+      ? {
+          transcript:
+            payload.transcript === null ? null : String(payload.transcript).trim() || null
+        }
+      : {})
+  };
+}
 
 export function normalizeDayOfWeek(day: DayOfWeek | string | number): number | null {
   if (typeof day === 'number') {
@@ -568,53 +713,273 @@ export const courseService = {
     return await courseRepository.deleteCourseSchedules(courseId);
   },
 
-  // CourseLesson methods
-  async addLesson(userId: string, courseId: string, lessonData: any) {
+  async verifyTutorCourseOwnership(userId: string, courseId: string) {
     const tutor = await tutorRepository.findByUserId(userId);
-    if (!tutor) throw new Error('Hồ sơ gia sư không tồn tại');
-
-    const course = await courseRepository.findById(courseId);
-    if (!course) throw new Error('Không tìm thấy khóa học');
-    if (course.tutor_id !== tutor.tutor_id) throw new Error('Bạn không có quyền quản lý bài học cho khóa học này');
-
-    if (!lessonData.title || !lessonData.video_url) {
-      throw new Error('Tiêu đề bài học và đường dẫn video là bắt buộc');
+    if (!tutor) {
+      throw new CourseServiceError(403, 'Hồ sơ gia sư không tồn tại');
     }
 
-    return await courseRepository.addLesson({
-      course_id: courseId,
-      title: lessonData.title,
-      description: lessonData.description,
-      video_url: lessonData.video_url,
-      order_index: lessonData.order_index ? Number(lessonData.order_index) : undefined
-    });
+    const course = await courseRepository.findById(courseId);
+    if (!course) {
+      throw new CourseServiceError(404, 'Không tìm thấy khóa học');
+    }
+    if (course.tutor_id !== tutor.tutor_id) {
+      throw new CourseServiceError(403, 'Bạn không có quyền quản lý bài học cho khóa học này');
+    }
+
+    return { tutor, course };
   },
 
-  async updateLesson(userId: string, courseId: string, lessonId: string, lessonData: any) {
-    const tutor = await tutorRepository.findByUserId(userId);
-    if (!tutor) throw new Error('Hồ sơ gia sư không tồn tại');
+  async verifyLessonBelongsToCourse(courseId: string, lessonId: string): Promise<CourseLesson> {
+    const lesson = await courseRepository.findLessonById(lessonId);
+    if (!lesson || lesson.course_id !== courseId) {
+      throw new CourseServiceError(404, 'Không tìm thấy bài giảng thuộc khóa học này');
+    }
+    return lesson;
+  },
 
+  /**
+   * Kiểm tra quyền truy cập nội dung học/tóm tắt AI cho học sinh, gia sư chủ khóa, admin, hoặc khóa miễn phí [BE-SUM-02].
+   */
+  async verifyCourseAccessForUser(
+    userId: string,
+    userRole: string | undefined,
+    courseId: string
+  ): Promise<{ course_id: string; tutor_id: string; price: number }> {
     const course = await courseRepository.findById(courseId);
-    if (!course) throw new Error('Không tìm thấy khóa học');
-    if (course.tutor_id !== tutor.tutor_id) throw new Error('Bạn không có quyền sửa bài học này');
+    if (!course) {
+      throw new CourseServiceError(404, 'Không tìm thấy khóa học này');
+    }
 
-    return await courseRepository.updateLesson(lessonId, {
-      title: lessonData.title,
-      description: lessonData.description,
-      video_url: lessonData.video_url,
-      order_index: lessonData.order_index ? Number(lessonData.order_index) : undefined
+    if (userRole === 'admin') {
+      return course;
+    }
+
+    if (userRole === 'tutor') {
+      const tutor = await tutorRepository.findByUserId(userId);
+      if (tutor && tutor.tutor_id === course.tutor_id) {
+        return course;
+      }
+    }
+
+    if (Number(course.price) <= 0) {
+      return course;
+    }
+
+    const hasPaidAccess = await courseRepository.hasStudentCourseAccess(userId, courseId);
+    if (!hasPaidAccess) {
+      throw new CourseServiceError(
+        403,
+        'Bạn cần đăng ký và thanh toán khóa học này để xem tóm tắt bài học hoặc làm bài tập theo bài.'
+      );
+    }
+
+    return course;
+  },
+
+  // CourseLesson methods
+  async addLesson(
+    userId: string,
+    courseId: string,
+    lessonData: LessonMutationInput,
+    uploadedFile?: UploadedLessonMedia
+  ) {
+    await this.verifyTutorCourseOwnership(userId, courseId);
+
+    const title = typeof lessonData.title === 'string' ? lessonData.title.trim() : '';
+    const videoUrl = typeof lessonData.video_url === 'string' ? lessonData.video_url.trim() : '';
+    if (!title || !videoUrl) {
+      throw new CourseServiceError(400, 'Tiêu đề bài học và đường dẫn video là bắt buộc');
+    }
+
+    const tempFile = toTempMediaFile(uploadedFile);
+    const shouldAutoSummarize = parseBooleanFlag(lessonData.auto_summarize) || Boolean(tempFile);
+    const durationSeconds =
+      lessonData.duration_seconds !== undefined && Number.isFinite(Number(lessonData.duration_seconds))
+        ? Number(lessonData.duration_seconds)
+        : undefined;
+
+    const created = await courseRepository.addLesson({
+      course_id: courseId,
+      title,
+      description:
+        typeof lessonData.description === 'string' ? lessonData.description.trim() : undefined,
+      video_url: videoUrl,
+      order_index: lessonData.order_index ? Number(lessonData.order_index) : undefined,
+      summary_status: shouldAutoSummarize ? 'processing' : 'none',
+      summary_error: null
     });
+
+    if (shouldAutoSummarize) {
+      dispatchBackgroundLessonSummary({
+        lessonId: created.lesson_id,
+        title: created.title,
+        videoUrl: created.video_url,
+        tempFile,
+        durationSeconds
+      });
+    }
+
+    return toPublicLessonView(created);
+  },
+
+  async updateLesson(
+    userId: string,
+    courseId: string,
+    lessonId: string,
+    lessonData: LessonMutationInput,
+    uploadedFile?: UploadedLessonMedia
+  ) {
+    await this.verifyTutorCourseOwnership(userId, courseId);
+    const existingLesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    const tempFile = toTempMediaFile(uploadedFile);
+    const shouldAutoSummarize = parseBooleanFlag(lessonData.auto_summarize) || Boolean(tempFile);
+    const durationSeconds =
+      lessonData.duration_seconds !== undefined && Number.isFinite(Number(lessonData.duration_seconds))
+        ? Number(lessonData.duration_seconds)
+        : undefined;
+
+    const updated = await courseRepository.updateLesson(lessonId, {
+      ...(lessonData.title !== undefined ? { title: String(lessonData.title).trim() } : {}),
+      ...(lessonData.description !== undefined
+        ? { description: String(lessonData.description).trim() }
+        : {}),
+      ...(lessonData.video_url !== undefined
+        ? { video_url: String(lessonData.video_url).trim() }
+        : {}),
+      ...(lessonData.order_index !== undefined
+        ? { order_index: Number(lessonData.order_index) }
+        : {}),
+      ...(shouldAutoSummarize ? { summary_status: 'processing', summary_error: null } : {})
+    });
+
+    if (shouldAutoSummarize) {
+      dispatchBackgroundLessonSummary({
+        lessonId: updated.lesson_id,
+        title: updated.title || existingLesson.title,
+        videoUrl: updated.video_url || existingLesson.video_url,
+        tempFile,
+        durationSeconds
+      });
+    }
+
+    return toPublicLessonView(updated);
   },
 
   async deleteLesson(userId: string, courseId: string, lessonId: string) {
-    const tutor = await tutorRepository.findByUserId(userId);
-    if (!tutor) throw new Error('Hồ sơ gia sư không tồn tại');
-
-    const course = await courseRepository.findById(courseId);
-    if (!course) throw new Error('Không tìm thấy khóa học');
-    if (course.tutor_id !== tutor.tutor_id) throw new Error('Bạn không có quyền xóa bài học này');
+    await this.verifyTutorCourseOwnership(userId, courseId);
+    await this.verifyLessonBelongsToCourse(courseId, lessonId);
 
     return await courseRepository.deleteLesson(lessonId);
+  },
+
+  /**
+   * [BE-SUM-02] Gia sư kích hoạt hoặc tạo lại tóm tắt AI chạy nền cho bài học.
+   */
+  async triggerLessonSummary(
+    userId: string,
+    courseId: string,
+    lessonId: string,
+    options?: {
+      videoUrl?: string;
+      durationSeconds?: number;
+      uploadedFile?: UploadedLessonMedia;
+    }
+  ): Promise<TriggerSummarizeResponse> {
+    await this.verifyTutorCourseOwnership(userId, courseId);
+    const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    const resolvedVideoUrl = options?.videoUrl?.trim() || lesson.video_url?.trim() || '';
+    const tempFile = toTempMediaFile(options?.uploadedFile);
+    if (!resolvedVideoUrl && !tempFile) {
+      throw new CourseServiceError(400, 'Bài học chưa có đường dẫn video hoặc tệp media để tóm tắt.');
+    }
+
+    await courseRepository.updateLessonSummary(lessonId, {
+      summary_status: 'processing',
+      summary_error: null
+    });
+
+    dispatchBackgroundLessonSummary({
+      lessonId,
+      title: lesson.title,
+      videoUrl: resolvedVideoUrl || undefined,
+      tempFile,
+      durationSeconds: options?.durationSeconds
+    });
+
+    return {
+      lesson_id: lessonId,
+      course_id: courseId,
+      summary_status: 'processing'
+    };
+  },
+
+  /**
+   * [BE-SUM-02] Gia sư chỉnh sửa nội dung ai_summary / transcript cho bài giảng.
+   */
+  async updateLessonSummary(
+    userId: string,
+    courseId: string,
+    lessonId: string,
+    payload: UpdateLessonSummaryPayload
+  ): Promise<LessonSummaryDetailResponse> {
+    await this.verifyTutorCourseOwnership(userId, courseId);
+    const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    const existingSummary = (lesson.ai_summary as LessonAiSummaryData | null) ?? null;
+    const normalized = normalizeManualSummaryPayload(payload, existingSummary);
+    const updatedAt = new Date();
+
+    const updated = await courseRepository.updateLessonSummary(lessonId, {
+      ...(normalized.ai_summary !== undefined ? { ai_summary: normalized.ai_summary } : {}),
+      ...(normalized.transcript !== undefined ? { transcript: normalized.transcript } : {}),
+      summary_status: 'completed',
+      summary_error: null,
+      summary_updated_at: updatedAt
+    });
+
+    const parsedSummary = (updated.ai_summary as LessonAiSummaryData | null) ?? null;
+    return {
+      lesson_id: updated.lesson_id,
+      course_id: updated.course_id,
+      title: updated.title,
+      summary_status: updated.summary_status,
+      has_ai_summary: Boolean(parsedSummary),
+      ai_summary: parsedSummary,
+      transcript: updated.transcript ?? null,
+      summary_error: updated.summary_error ?? null,
+      summary_model: updated.summary_model ?? null,
+      summary_updated_at: updated.summary_updated_at ?? null
+    };
+  },
+
+  /**
+   * [BE-SUM-02] Lấy chi tiết tóm tắt AI & transcript cho người có quyền hợp lệ.
+   */
+  async getLessonSummary(
+    userId: string,
+    userRole: string | undefined,
+    courseId: string,
+    lessonId: string
+  ): Promise<LessonSummaryDetailResponse> {
+    await this.verifyCourseAccessForUser(userId, userRole, courseId);
+    const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    const parsedSummary = (lesson.ai_summary as LessonAiSummaryData | null) ?? null;
+    return {
+      lesson_id: lesson.lesson_id,
+      course_id: lesson.course_id,
+      title: lesson.title,
+      summary_status: lesson.summary_status,
+      has_ai_summary: Boolean(parsedSummary),
+      ai_summary: parsedSummary,
+      transcript: lesson.transcript ?? null,
+      summary_error: lesson.summary_error ?? null,
+      summary_model: lesson.summary_model ?? null,
+      summary_updated_at: lesson.summary_updated_at ?? null
+    };
   },
 
   // List all courses with filtering
