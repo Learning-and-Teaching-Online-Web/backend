@@ -1,4 +1,12 @@
-import { GoogleGenAI, Type, type GenerateContentConfig, type Schema } from '@google/genai';
+import {
+  FileState,
+  GoogleGenAI,
+  Type,
+  type File as GeminiFile,
+  type GenerateContentConfig,
+  type PartListUnion,
+  type Schema
+} from '@google/genai';
 import { env } from '../config/env';
 import type {
   AiGenerationOptions,
@@ -60,6 +68,60 @@ export const QUIZ_RESPONSE_SCHEMA: Schema = {
 };
 
 /**
+ * Schema chuẩn dùng để ép Gemini trả về JSON tóm tắt bài học và transcript từ video/audio [BE-SUM-01].
+ */
+export const LESSON_SUMMARY_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    overview: {
+      type: Type.STRING,
+      description: 'Đoạn tóm tắt tổng quan nội dung trọng tâm của buổi học bằng tiếng Việt (3-5 câu rõ ràng)'
+    },
+    key_points: {
+      type: Type.ARRAY,
+      description: 'Danh sách các ý chính, công thức, khái niệm hoặc kỹ năng quan trọng trong bài giảng',
+      items: {
+        type: Type.STRING
+      }
+    },
+    keywords: {
+      type: Type.ARRAY,
+      description: 'Từ khóa chuyên môn trọng tâm xuất hiện trong bài học (3-10 từ khóa)',
+      items: {
+        type: Type.STRING
+      }
+    },
+    timestamps: {
+      type: Type.ARRAY,
+      description: 'Các mốc thời gian nội dung chính trong video theo thứ tự thời gian',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          time: {
+            type: Type.STRING,
+            description: 'Mốc thời gian bắt đầu (VD: "00:00", "05:30", "14:20")'
+          },
+          title: {
+            type: Type.STRING,
+            description: 'Tên phần hoặc chủ đề tại mốc thời gian đó'
+          },
+          detail: {
+            type: Type.STRING,
+            description: 'Tóm tắt ngắn gọn nội dung được giảng tại mốc thời gian đó'
+          }
+        },
+        required: ['time', 'title', 'detail']
+      }
+    },
+    transcript: {
+      type: Type.STRING,
+      description: 'Văn bản lời giảng được trích xuất/diễn giải rõ ràng từ video hoặc audio theo mạch nội dung'
+    }
+  },
+  required: ['overview', 'key_points', 'keywords', 'timestamps', 'transcript']
+};
+
+/**
  * Khởi tạo lazy Gemini client từ GEMINI_API_KEY trong biến môi trường.
  */
 export function getGeminiClient(): GoogleGenAI {
@@ -103,6 +165,17 @@ function buildConfig(
 }
 
 /**
+ * Loại bỏ markdown code fence (` ```json ... ``` `) bao quanh chuỗi JSON từ AI.
+ */
+export function stripJsonMarkdownFence(rawText: string): string {
+  return rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+}
+
+/**
  * Làm sạch chuỗi markdown (ví dụ ```json ... ```) và parse JSON đề thi từ AI một cách an toàn.
  * Ném lỗi có kiểm soát nếu dữ liệu đầu vào rỗng, JSON bị cắt cụt, hoặc thiếu cấu trúc `questions`.
  */
@@ -112,11 +185,7 @@ export function parseQuizAiResponse(rawText: string): GeneratedQuizPayload {
   }
 
   // Bước 1: Làm sạch markdown code block wrapper (```json ... ``` hoặc ``` ... ```)
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/i, '')
-    .trim();
+  const cleaned = stripJsonMarkdownFence(rawText);
 
   // Bước 2: Parse JSON có kiểm soát lỗi
   let parsed: unknown;
@@ -167,21 +236,23 @@ export const aiService = {
   },
 
   /**
-   * Gọi Gemini với Structured Outputs (JSON Schema) và parse kết quả thành kiểu T.
+   * Gọi Gemini với Structured Outputs (JSON Schema) từ prompt văn bản hoặc multimodal parts.
    */
   async generateJson<T>(
-    prompt: string,
+    contents: PartListUnion,
     responseSchema: Schema,
     options?: AiGenerationOptions
   ): Promise<{ rawText: string; data: T }> {
-    if (!prompt || !prompt.trim()) {
-      throw new Error('Prompt gửi tới Gemini không được để trống.');
+    const isEmptyString = typeof contents === 'string' && !contents.trim();
+    const isEmptyArray = Array.isArray(contents) && contents.length === 0;
+    if (!contents || isEmptyString || isEmptyArray) {
+      throw new Error('Nội dung gửi tới Gemini không được để trống.');
     }
 
     const client = getGeminiClient();
     const response = await client.models.generateContent({
       model: options?.model || env.geminiModel,
-      contents: prompt,
+      contents,
       config: buildConfig(options, {
         responseMimeType: 'application/json',
         responseSchema
@@ -193,8 +264,73 @@ export const aiService = {
       throw new Error('Gemini không trả về dữ liệu JSON.');
     }
 
-    const data = JSON.parse(rawText) as T;
+    const cleaned = stripJsonMarkdownFence(rawText);
+    const data = JSON.parse(cleaned) as T;
     return { rawText, data };
+  },
+
+  /**
+   * Upload file media tạm (tối đa 2GB) lên Gemini Files API (lưu tạm tối đa 48h).
+   */
+  async uploadMediaFile(
+    filePath: string,
+    mimeType: string,
+    displayName?: string
+  ): Promise<GeminiFile> {
+    const client = getGeminiClient();
+    return await client.files.upload({
+      file: filePath,
+      config: {
+        mimeType,
+        ...(displayName ? { displayName } : {})
+      }
+    });
+  },
+
+  /**
+   * Đợi file vừa upload lên Gemini Files API chuyển sang trạng thái ACTIVE.
+   */
+  async waitForMediaFileActive(
+    fileName: string,
+    options?: {
+      maxAttempts?: number;
+      pollIntervalMs?: number;
+      sleepImpl?: (ms: number) => Promise<void>;
+    }
+  ): Promise<GeminiFile> {
+    const client = getGeminiClient();
+    const maxAttempts = options?.maxAttempts ?? 30;
+    const pollIntervalMs = options?.pollIntervalMs ?? 2000;
+    const sleep = options?.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+    let current = await client.files.get({ name: fileName });
+    let attempts = 0;
+
+    while (current.state === FileState.PROCESSING && attempts < maxAttempts) {
+      await sleep(pollIntervalMs);
+      current = await client.files.get({ name: fileName });
+      attempts += 1;
+    }
+
+    if (current.state === FileState.FAILED) {
+      const errDetail = current.error?.message || 'Gemini không thể xử lý định dạng tệp này.';
+      throw new Error(`Xử lý file trên Gemini Files API thất bại: ${errDetail}`);
+    }
+
+    if (current.state !== FileState.ACTIVE) {
+      throw new Error('Quá thời gian chờ file media kích hoạt trên Gemini Files API.');
+    }
+
+    return current;
+  },
+
+  /**
+   * Xóa file tạm khỏi Gemini Files API sau khi xử lý xong.
+   */
+  async deleteMediaFile(fileName: string): Promise<void> {
+    if (!fileName) return;
+    const client = getGeminiClient();
+    await client.files.delete({ name: fileName });
   },
 
   /**
