@@ -234,6 +234,7 @@ model TutorProfile {
 
   offline_classes OfflineClass[]
   applications    ClassApplication[]
+  marked_attendances SessionAttendance[] @relation("AttendanceMarkedByTutor")
 
   @@index([verified_status, rating(sort: Desc)], map: "idx_tutor_profiles_verified")
   @@map("tutor_profiles")
@@ -315,8 +316,9 @@ model StudentProfile {
   quiz_attempts QuizAttempt[]
   matching_logs MatchingLog[]
 
-  class_requests  ClassRequest[]
-  offline_classes OfflineClass[]
+  class_requests      ClassRequest[]
+  offline_classes     OfflineClass[]
+  session_attendances SessionAttendance[]
 
   @@map("student_profiles")
 }
@@ -528,12 +530,61 @@ model CourseSchedule {
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo buổi học
 
   // Relations
-  course Course @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  course      Course              @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  attendances SessionAttendance[]
 
   @@index([course_id, session_number], map: "uq_course_session_number") // Thứ tự buổi trong khóa (app đảm bảo không trùng)
   @@index([course_id, start_time], map: "idx_schedules_course")
   @@index([start_time, status], map: "idx_schedules_upcoming") // Tìm buổi sắp tới
   @@map("course_schedules")
+}
+
+// Trạng thái điểm danh của học viên trong từng buổi học online
+enum AttendanceStatus {
+  present // Có mặt đúng giờ
+  late    // Đi muộn (vào sau thời gian bắt đầu + ngưỡng cho phép)
+  absent  // Vắng mặt
+  excused // Nghỉ có phép (gia sư xác nhận)
+}
+
+// ================================================================
+// BẢNG: session_attendances
+// Mô tả: Ghi nhận điểm danh & log giờ vào/ra thực tế của học viên cho từng buổi học online.
+// Luồng: Auto log qua sự kiện Jitsi (join/heartbeat/leave) + Gia sư duyệt/chỉnh tay (manual override).
+// ================================================================
+model SessionAttendance {
+  // 1. Primary Key & Foreign Keys
+  attendance_id      String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schedule_id        String  @db.Uuid
+  student_id         String  @db.Uuid
+  marked_by_tutor_id String? @db.Uuid
+
+  // 2. Attendance Status & Timing Logs
+  status                 AttendanceStatus @default(present)
+  first_joined_at        DateTime?        @db.Timestamptz // Mốc giờ vào lớp đầu tiên (không bị ghi đè khi vào lại)
+  last_left_at           DateTime?        @db.Timestamptz // Mốc giờ rời lớp gần nhất
+  last_seen_at           DateTime?        @db.Timestamptz // Mốc heartbeat gần nhất để chống sót khi tắt tab đột ngột
+  total_duration_seconds Int              @default(0) // Tổng thời gian học thực tế cộng dồn (giây)
+  join_count             Int              @default(0) @db.SmallInt // Số lần học viên vào phòng
+  access_logs            Json             @default("[]") // Lịch sử các phiên vào/ra [{ joined_at, left_at, duration_seconds }]
+
+  // 3. Manual Override by Tutor
+  is_manual_override Boolean @default(false) // true nếu gia sư đã chỉnh tay trạng thái
+  note               String? // Ghi chú của gia sư (VD: xin phép, rớt mạng...)
+
+  // 4. Timestamps
+  created_at DateTime @default(now()) @db.Timestamptz
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  // Relations
+  schedule      CourseSchedule @relation(fields: [schedule_id], references: [schedule_id], onDelete: Cascade)
+  student       StudentProfile @relation(fields: [student_id], references: [student_id], onDelete: Cascade)
+  markedByTutor TutorProfile?  @relation("AttendanceMarkedByTutor", fields: [marked_by_tutor_id], references: [tutor_id], onDelete: SetNull)
+
+  @@unique([schedule_id, student_id], map: "uq_session_attendance_schedule_student")
+  @@index([student_id, status], map: "idx_session_attendance_student")
+  @@index([schedule_id, status], map: "idx_session_attendance_schedule")
+  @@map("session_attendances")
 }
 
 // ================================================================
