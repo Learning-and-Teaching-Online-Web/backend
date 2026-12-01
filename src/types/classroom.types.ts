@@ -1,3 +1,5 @@
+import type { AttendanceStatus } from '@prisma/client';
+
 export interface ClassroomAccessResult {
   can_access: boolean;
   schedule_id: string;
@@ -32,6 +34,27 @@ export interface UpdateSessionStatusResponse {
   message?: string;
   data?: UpdateSessionStatusResult;
   error?: string;
+}
+
+export interface AttendanceAccessLogItem {
+  joined_at: string;
+  left_at: string | null;
+  duration_seconds: number;
+}
+
+export interface AttendanceTrackingResult {
+  attendance_id: string;
+  schedule_id: string;
+  student_id: string;
+  status: AttendanceStatus;
+  first_joined_at: Date | null;
+  last_left_at: Date | null;
+  last_seen_at: Date | null;
+  total_duration_seconds: number;
+  join_count: number;
+  access_logs: AttendanceAccessLogItem[];
+  is_manual_override: boolean;
+  note: string | null;
 }
 
 
