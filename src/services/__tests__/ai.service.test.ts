@@ -135,4 +135,77 @@ describe('aiService core Gemini setup', () => {
       })
     );
   });
+
+  it('Tự động fallback sang model dự phòng khi model chính gặp 503 UNAVAILABLE hoặc trả text rỗng', async () => {
+    mockGenerateContent
+      .mockRejectedValueOnce(
+        new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+        )
+      )
+      .mockResolvedValueOnce({
+        text: '',
+        candidates: [{ finishReason: 'RECITATION' }]
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ summary: 'Thành công qua fallback' })
+      });
+
+    const result = await aiService.generateJson<{ summary: string }>(
+      'Tóm tắt bài học',
+      {
+        type: Type.OBJECT,
+        properties: { summary: { type: Type.STRING } },
+        required: ['summary']
+      },
+      {
+        sleepImpl: async () => {},
+        fallbackModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite']
+      }
+    );
+
+    expect(result.data).toEqual({ summary: 'Thành công qua fallback' });
+    expect(result.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(mockGenerateContent).toHaveBeenCalledTimes(3);
+    expect(mockGenerateContent.mock.calls[0][0].model).toBe('gemini-2.5-flash');
+    expect(mockGenerateContent.mock.calls[1][0].model).toBe('gemini-3.8-flash');
+    expect(mockGenerateContent.mock.calls[2][0].model).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('Bỏ qua model bị 404 NOT_FOUND và format lỗi 503 thành thông báo tiếng Việt thân thiện khi tất cả đều lỗi', async () => {
+    mockGenerateContent
+      .mockRejectedValueOnce(
+        new Error(
+          '{"error":{"code":404,"message":"This model is no longer available.","status":"NOT_FOUND"}}'
+        )
+      )
+      .mockRejectedValue(
+        new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+        )
+      );
+
+    await expect(
+      aiService.generateJson<{ summary: string }>(
+        'Tóm tắt bài học',
+        {
+          type: Type.OBJECT,
+          properties: { summary: { type: Type.STRING } },
+          required: ['summary']
+        },
+        {
+          sleepImpl: async () => {},
+          fallbackModels: ['gemini-3.8-flash']
+        }
+      )
+    ).rejects.toThrow('Hệ thống AI Google đang quá tải tạm thời (503 UNAVAILABLE)');
+
+    // Round 1: 2.5-flash (404 -> loại), 3.8-flash (503) | Round 2: chỉ retry 3.8-flash
+    expect(mockGenerateContent).toHaveBeenCalledTimes(3);
+    expect(mockGenerateContent.mock.calls.map((c) => c[0].model)).toEqual([
+      'gemini-2.5-flash',
+      'gemini-3.8-flash',
+      'gemini-3.8-flash'
+    ]);
+  });
 });
