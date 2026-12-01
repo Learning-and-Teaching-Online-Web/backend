@@ -1,12 +1,23 @@
 import type { AttendanceStatus, Prisma, SessionAttendance } from '@prisma/client';
 import {
   attendanceRepository,
+  type EnrolledStudentInfo,
   type ScheduleAttendanceContext
 } from '../repositories/attendance.repository';
 import type {
   AttendanceAccessLogItem,
-  AttendanceTrackingResult
+  AttendanceTrackingResult,
+  OverrideAttendanceInput,
+  SessionAttendanceOverview,
+  StudentAttendanceDetailItem
 } from '../types/classroom.types';
+
+export const VALID_ATTENDANCE_STATUSES: readonly AttendanceStatus[] = [
+  'present',
+  'late',
+  'absent',
+  'excused'
+];
 
 export const LATE_GRACE_MINUTES = 15;
 const LATE_GRACE_MS = LATE_GRACE_MINUTES * 60 * 1000;
@@ -82,6 +93,51 @@ function mapToTrackingResult(
     join_count: record.join_count,
     access_logs: logs,
     is_manual_override: record.is_manual_override,
+    note: record.note
+  };
+}
+
+function mapToStudentDetailItem(
+  scheduleId: string,
+  student: EnrolledStudentInfo,
+  record: SessionAttendance | undefined
+): StudentAttendanceDetailItem {
+  if (!record) {
+    return {
+      attendance_id: null,
+      schedule_id: scheduleId,
+      student_id: student.student_id,
+      student_name: student.full_name,
+      student_avatar: student.avatar_url,
+      status: 'absent',
+      first_joined_at: null,
+      last_left_at: null,
+      last_seen_at: null,
+      total_duration_seconds: 0,
+      join_count: 0,
+      access_logs: [],
+      is_manual_override: false,
+      marked_by_tutor_id: null,
+      note: null
+    };
+  }
+
+  const logs = parseAccessLogs(record.access_logs);
+  return {
+    attendance_id: record.attendance_id,
+    schedule_id: record.schedule_id,
+    student_id: record.student_id,
+    student_name: student.full_name,
+    student_avatar: student.avatar_url,
+    status: record.status,
+    first_joined_at: record.first_joined_at,
+    last_left_at: record.last_left_at,
+    last_seen_at: record.last_seen_at,
+    total_duration_seconds: record.total_duration_seconds,
+    join_count: record.join_count,
+    access_logs: logs,
+    is_manual_override: record.is_manual_override,
+    marked_by_tutor_id: record.marked_by_tutor_id,
     note: record.note
   };
 }
@@ -286,5 +342,270 @@ export const attendanceService = {
     });
 
     return mapToTrackingResult(updated, logs);
+  },
+
+  /**
+   * [BE-ATT-02] Khi buổi học kết thúc (completed):
+   * - Đóng các phiên học vẫn đang mở theo last_seen_at (hoặc now) và tính lại tổng thời lượng.
+   * - Tự động tạo bản ghi status = 'absent' cho học viên đã thanh toán nhưng chưa từng vào lớp.
+   */
+  async finalizeSessionAttendance(
+    scheduleId: string,
+    courseId: string,
+    now: Date = new Date()
+  ): Promise<void> {
+    const [existingAttendances, enrolledStudents] = await Promise.all([
+      attendanceRepository.findAllBySchedule(scheduleId),
+      attendanceRepository.findEnrolledStudentsForCourse(courseId)
+    ]);
+
+    const attendanceByStudent = new Map<string, SessionAttendance>();
+    for (const record of existingAttendances) {
+      attendanceByStudent.set(record.student_id, record);
+
+      const logs = parseAccessLogs(record.access_logs);
+      const openLog = [...logs].reverse().find((item) => item.left_at === null);
+      if (openLog) {
+        const candidateClose = record.last_seen_at ?? now;
+        const closeDate = candidateClose.getTime() <= now.getTime() ? candidateClose : now;
+
+        openLog.left_at = closeDate.toISOString();
+        openLog.duration_seconds = computeElapsedSeconds(openLog.joined_at, closeDate);
+        const totalDuration = sumLogDurations(logs);
+
+        await attendanceRepository.update(record.attendance_id, {
+          last_left_at: closeDate,
+          last_seen_at: closeDate,
+          total_duration_seconds: totalDuration,
+          access_logs: logs as unknown as Prisma.InputJsonValue
+        });
+      }
+    }
+
+    for (const student of enrolledStudents) {
+      if (!attendanceByStudent.has(student.student_id)) {
+        await attendanceRepository.create({
+          schedule_id: scheduleId,
+          student_id: student.student_id,
+          status: 'absent',
+          first_joined_at: null,
+          last_left_at: null,
+          last_seen_at: null,
+          total_duration_seconds: 0,
+          join_count: 0,
+          access_logs: [] as unknown as Prisma.InputJsonValue
+        });
+      }
+    }
+  },
+
+  /**
+   * [BE-ATT-02] Xem danh sách/chi tiết log điểm danh buổi học:
+   * - Gia sư sở hữu khóa học: xem toàn bộ học viên đã đăng ký.
+   * - Học viên đã thanh toán khóa học: chỉ xem log điểm danh của chính mình.
+   */
+  async getSessionAttendance(
+    scheduleId: string,
+    userId: string,
+    userRole: string
+  ): Promise<SessionAttendanceOverview> {
+    if (!scheduleId || scheduleId.trim() === '') {
+      throw new AttendanceError('Mã buổi học (scheduleId) là bắt buộc', 400);
+    }
+    if (!userId || !userRole) {
+      throw new AttendanceError('Thông tin xác thực người dùng không hợp lệ', 401);
+    }
+
+    const schedule = await attendanceRepository.findScheduleWithCourseDetails(scheduleId.trim());
+    if (!schedule) {
+      throw new AttendanceError('Không tìm thấy lịch học này', 404);
+    }
+
+    const [enrolledStudents, existingAttendances] = await Promise.all([
+      attendanceRepository.findEnrolledStudentsForCourse(schedule.course_id),
+      attendanceRepository.findAllBySchedule(schedule.schedule_id)
+    ]);
+
+    const attendanceByStudent = new Map<string, SessionAttendance>();
+    for (const record of existingAttendances) {
+      attendanceByStudent.set(record.student_id, record);
+    }
+
+    if (userRole === 'tutor') {
+      const tutor = await attendanceRepository.findTutorProfileByUserId(userId);
+      if (!tutor) {
+        throw new AttendanceError('Hồ sơ gia sư không tồn tại', 403);
+      }
+      if (schedule.course.tutor_id !== tutor.tutor_id) {
+        throw new AttendanceError(
+          'Bạn không có quyền xem điểm danh buổi học này (không phải gia sư của khóa học)',
+          403
+        );
+      }
+
+      const students = enrolledStudents.map((student) =>
+        mapToStudentDetailItem(
+          schedule.schedule_id,
+          student,
+          attendanceByStudent.get(student.student_id)
+        )
+      );
+
+      return {
+        schedule_id: schedule.schedule_id,
+        course_id: schedule.course_id,
+        course_title: schedule.course.title,
+        session_number: schedule.session_number,
+        session_title: schedule.title,
+        session_status: schedule.status,
+        start_time: schedule.start_time,
+        end_time: schedule.end_time,
+        students
+      };
+    }
+
+    if (userRole === 'student') {
+      const student = await attendanceRepository.findStudentProfileByUserId(userId);
+      if (!student) {
+        throw new AttendanceError('Học sinh chưa tạo hồ sơ học viên', 403);
+      }
+
+      const enrolledSelf = enrolledStudents.find((s) => s.student_id === student.student_id);
+      if (!enrolledSelf) {
+        const validBooking = await attendanceRepository.findValidBookingForStudent(
+          student.student_id,
+          schedule.course_id
+        );
+        if (!validBooking) {
+          throw new AttendanceError('Học sinh chưa mua hoặc chưa thanh toán khóa học', 403);
+        }
+      }
+
+      const selfInfo: EnrolledStudentInfo = enrolledSelf ?? {
+        student_id: student.student_id,
+        user_id: student.user_id,
+        full_name: student.full_name || 'Học viên',
+        avatar_url: student.avatar_url
+      };
+
+      return {
+        schedule_id: schedule.schedule_id,
+        course_id: schedule.course_id,
+        course_title: schedule.course.title,
+        session_number: schedule.session_number,
+        session_title: schedule.title,
+        session_status: schedule.status,
+        start_time: schedule.start_time,
+        end_time: schedule.end_time,
+        students: [
+          mapToStudentDetailItem(
+            schedule.schedule_id,
+            selfInfo,
+            attendanceByStudent.get(student.student_id)
+          )
+        ]
+      };
+    }
+
+    throw new AttendanceError('Vai trò người dùng không có quyền xem điểm danh', 403);
+  },
+
+  /**
+   * [BE-ATT-02] Gia sư duyệt/sửa tay trạng thái điểm danh mà vẫn giữ nguyên log giờ vào/ra gốc.
+   */
+  async overrideAttendanceStatus(
+    input: OverrideAttendanceInput
+  ): Promise<StudentAttendanceDetailItem> {
+    if (!input.scheduleId || input.scheduleId.trim() === '') {
+      throw new AttendanceError('Mã buổi học (scheduleId) là bắt buộc', 400);
+    }
+    if (!input.studentId || input.studentId.trim() === '') {
+      throw new AttendanceError('Mã học viên (studentId) là bắt buộc', 400);
+    }
+    if (!input.tutorUserId) {
+      throw new AttendanceError('Thông tin xác thực người dùng không hợp lệ', 401);
+    }
+    if (input.tutorRole !== 'tutor') {
+      throw new AttendanceError('Chỉ gia sư mới có quyền chỉnh sửa trạng thái điểm danh', 403);
+    }
+    if (!VALID_ATTENDANCE_STATUSES.includes(input.status)) {
+      throw new AttendanceError(
+        'Trạng thái điểm danh không hợp lệ (chỉ chấp nhận: present, late, absent, excused)',
+        400
+      );
+    }
+
+    const schedule = await attendanceRepository.findScheduleWithCourseDetails(
+      input.scheduleId.trim()
+    );
+    if (!schedule) {
+      throw new AttendanceError('Không tìm thấy lịch học này', 404);
+    }
+
+    const tutor = await attendanceRepository.findTutorProfileByUserId(input.tutorUserId);
+    if (!tutor) {
+      throw new AttendanceError('Hồ sơ gia sư không tồn tại', 403);
+    }
+    if (schedule.course.tutor_id !== tutor.tutor_id) {
+      throw new AttendanceError(
+        'Bạn không có quyền chỉnh sửa điểm danh buổi học này (không phải gia sư của khóa học)',
+        403
+      );
+    }
+
+    const trimmedStudentId = input.studentId.trim();
+    const enrolledStudents = await attendanceRepository.findEnrolledStudentsForCourse(
+      schedule.course_id
+    );
+    const enrolledStudent = enrolledStudents.find((s) => s.student_id === trimmedStudentId);
+
+    if (!enrolledStudent) {
+      const validBooking = await attendanceRepository.findValidBookingForStudent(
+        trimmedStudentId,
+        schedule.course_id
+      );
+      if (!validBooking) {
+        throw new AttendanceError('Học viên không thuộc danh sách đăng ký hợp lệ của khóa học', 404);
+      }
+    }
+
+    const trimmedNote =
+      typeof input.note === 'string' && input.note.trim() !== '' ? input.note.trim() : null;
+
+    const existing = await attendanceRepository.findByScheduleAndStudent(
+      schedule.schedule_id,
+      trimmedStudentId
+    );
+
+    const saved = existing
+      ? await attendanceRepository.update(existing.attendance_id, {
+          status: input.status,
+          is_manual_override: true,
+          marked_by_tutor_id: tutor.tutor_id,
+          note: trimmedNote
+        })
+      : await attendanceRepository.create({
+          schedule_id: schedule.schedule_id,
+          student_id: trimmedStudentId,
+          status: input.status,
+          first_joined_at: null,
+          last_left_at: null,
+          last_seen_at: null,
+          total_duration_seconds: 0,
+          join_count: 0,
+          access_logs: [] as unknown as Prisma.InputJsonValue,
+          is_manual_override: true,
+          marked_by_tutor_id: tutor.tutor_id,
+          note: trimmedNote
+        });
+
+    const studentInfo: EnrolledStudentInfo = enrolledStudent ?? {
+      student_id: trimmedStudentId,
+      user_id: '',
+      full_name: 'Học viên',
+      avatar_url: null
+    };
+
+    return mapToStudentDetailItem(schedule.schedule_id, studentInfo, saved);
   }
 };

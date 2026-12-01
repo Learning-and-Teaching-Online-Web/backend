@@ -9,15 +9,36 @@ export interface ScheduleAttendanceContext {
   status: SessionStatus;
 }
 
+export interface ScheduleAttendanceWithCourse extends ScheduleAttendanceContext {
+  session_number: number;
+  title: string | null;
+  course: {
+    course_id: string;
+    tutor_id: string;
+    title: string;
+  };
+}
+
+export interface EnrolledStudentInfo {
+  student_id: string;
+  user_id: string;
+  full_name: string;
+  avatar_url: string | null;
+}
+
 export interface CreateAttendanceData {
   schedule_id: string;
   student_id: string;
   status: AttendanceStatus;
-  first_joined_at: Date;
-  last_seen_at: Date;
+  first_joined_at?: Date | null;
+  last_left_at?: Date | null;
+  last_seen_at?: Date | null;
   total_duration_seconds: number;
   join_count: number;
   access_logs: Prisma.InputJsonValue;
+  is_manual_override?: boolean;
+  marked_by_tutor_id?: string | null;
+  note?: string | null;
 }
 
 export interface UpdateAttendanceData {
@@ -28,6 +49,9 @@ export interface UpdateAttendanceData {
   total_duration_seconds?: number;
   join_count?: number;
   access_logs?: Prisma.InputJsonValue;
+  is_manual_override?: boolean;
+  marked_by_tutor_id?: string | null;
+  note?: string | null;
 }
 
 export const attendanceRepository = {
@@ -44,12 +68,48 @@ export const attendanceRepository = {
     });
   },
 
-  async findStudentProfileByUserId(userId: string): Promise<{ student_id: string; user_id: string } | null> {
+  async findScheduleWithCourseDetails(
+    scheduleId: string
+  ): Promise<ScheduleAttendanceWithCourse | null> {
+    return await prisma.courseSchedule.findUnique({
+      where: { schedule_id: scheduleId },
+      select: {
+        schedule_id: true,
+        course_id: true,
+        session_number: true,
+        title: true,
+        start_time: true,
+        end_time: true,
+        status: true,
+        course: {
+          select: {
+            course_id: true,
+            tutor_id: true,
+            title: true
+          }
+        }
+      }
+    });
+  },
+
+  async findTutorProfileByUserId(userId: string): Promise<{ tutor_id: string; user_id: string } | null> {
+    return await prisma.tutorProfile.findUnique({
+      where: { user_id: userId },
+      select: {
+        tutor_id: true,
+        user_id: true
+      }
+    });
+  },
+
+  async findStudentProfileByUserId(userId: string): Promise<{ student_id: string; user_id: string; full_name: string; avatar_url: string | null } | null> {
     return await prisma.studentProfile.findUnique({
       where: { user_id: userId },
       select: {
         student_id: true,
-        user_id: true
+        user_id: true,
+        full_name: true,
+        avatar_url: true
       }
     });
   },
@@ -71,6 +131,49 @@ export const attendanceRepository = {
     });
   },
 
+  async findEnrolledStudentsForCourse(courseId: string): Promise<EnrolledStudentInfo[]> {
+    const bookings = await prisma.booking.findMany({
+      where: {
+        course_id: courseId,
+        payment_status: 'paid',
+        status: { in: ['confirmed', 'completed'] }
+      },
+      select: {
+        student: {
+          select: {
+            student_id: true,
+            user_id: true,
+            full_name: true,
+            avatar_url: true,
+            user: {
+              select: {
+                email: true
+              }
+            }
+          }
+        }
+      },
+      orderBy: {
+        created_at: 'asc'
+      }
+    });
+
+    const uniqueStudents = new Map<string, EnrolledStudentInfo>();
+    for (const booking of bookings) {
+      const st = booking.student;
+      if (!st || uniqueStudents.has(st.student_id)) continue;
+
+      uniqueStudents.set(st.student_id, {
+        student_id: st.student_id,
+        user_id: st.user_id,
+        full_name: st.full_name || st.user?.email || 'Học viên',
+        avatar_url: st.avatar_url ?? null
+      });
+    }
+
+    return Array.from(uniqueStudents.values());
+  },
+
   async findByScheduleAndStudent(
     scheduleId: string,
     studentId: string
@@ -82,6 +185,13 @@ export const attendanceRepository = {
           student_id: studentId
         }
       }
+    });
+  },
+
+  async findAllBySchedule(scheduleId: string): Promise<SessionAttendance[]> {
+    return await prisma.sessionAttendance.findMany({
+      where: { schedule_id: scheduleId },
+      orderBy: { created_at: 'asc' }
     });
   },
 

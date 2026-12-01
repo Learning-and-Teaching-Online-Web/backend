@@ -15,5 +15,13 @@ classroomRoutes.post('/:scheduleId/attendance/join', verifyAuth, classroomContro
 classroomRoutes.post('/:scheduleId/attendance/heartbeat', verifyAuth, classroomController.heartbeatAttendance);
 classroomRoutes.post('/:scheduleId/attendance/leave', verifyAuth, classroomController.leaveAttendance);
 
+// [BE-ATT-02] GET & PATCH /api/classroom/:scheduleId/attendance
+classroomRoutes.get('/:scheduleId/attendance', verifyAuth, classroomController.getAttendance);
+classroomRoutes.patch(
+  '/:scheduleId/attendance/:studentId',
+  verifyAuth,
+  classroomController.overrideAttendance
+);
+
 export default classroomRoutes;
 
