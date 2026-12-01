@@ -206,5 +206,48 @@ export const attendanceRepository = {
       where: { attendance_id: attendanceId },
       data
     });
+  },
+
+  async findCourseSessionSummary(courseId: string): Promise<{
+    total_sessions: number;
+    completed_count: number;
+    active_remaining_count: number;
+  }> {
+    const [course, completedCount, activeRemainingCount] = await Promise.all([
+      prisma.course.findUnique({
+        where: { course_id: courseId },
+        select: { total_sessions: true }
+      }),
+      prisma.courseSchedule.count({
+        where: { course_id: courseId, status: 'completed' }
+      }),
+      prisma.courseSchedule.count({
+        where: {
+          course_id: courseId,
+          status: { in: ['upcoming', 'ongoing'] }
+        }
+      })
+    ]);
+
+    return {
+      total_sessions: course?.total_sessions ?? 0,
+      completed_count: completedCount,
+      active_remaining_count: activeRemainingCount
+    };
+  },
+
+  async markCourseBookingsCompleted(courseId: string): Promise<number> {
+    const res = await prisma.booking.updateMany({
+      where: {
+        course_id: courseId,
+        payment_status: 'paid',
+        status: 'confirmed'
+      },
+      data: {
+        status: 'completed',
+        updated_at: new Date()
+      }
+    });
+    return res.count;
   }
 };

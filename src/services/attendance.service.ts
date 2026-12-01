@@ -400,6 +400,25 @@ export const attendanceService = {
   },
 
   /**
+   * Kiểm tra nếu tất cả buổi dạy của khóa học đã completed và đủ số buổi total_sessions
+   * thì tự động chuyển Booking (paid + confirmed) sang completed để học viên được đánh giá khóa học.
+   */
+  async checkAndCompleteCourseBookings(courseId: string): Promise<boolean> {
+    const summary = await attendanceRepository.findCourseSessionSummary(courseId);
+    const hasCompletedAllActive =
+      summary.completed_count > 0 && summary.active_remaining_count === 0;
+    const meetsTotalSessions =
+      summary.total_sessions <= 0 || summary.completed_count >= summary.total_sessions;
+
+    if (!hasCompletedAllActive || !meetsTotalSessions) {
+      return false;
+    }
+
+    await attendanceRepository.markCourseBookingsCompleted(courseId);
+    return true;
+  },
+
+  /**
    * [BE-ATT-02] Xem danh sách/chi tiết log điểm danh buổi học:
    * - Gia sư sở hữu khóa học: xem toàn bộ học viên đã đăng ký.
    * - Học viên đã thanh toán khóa học: chỉ xem log điểm danh của chính mình.

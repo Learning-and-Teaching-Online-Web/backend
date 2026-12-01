@@ -27,6 +27,7 @@ export interface UpdateSessionStatusResult {
   course_id: string;
   previous_status: string;
   new_status: string;
+  course_completed?: boolean;
   updated_at: Date;
 }
 
