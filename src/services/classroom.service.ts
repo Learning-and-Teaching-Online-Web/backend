@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma';
+import { attendanceService } from './attendance.service';
 import {
   ClassroomAccessResult,
   SessionStatusInput,
@@ -78,7 +79,8 @@ export const classroomService = {
         start_time: schedule.start_time,
         end_time: schedule.end_time,
         user_role: 'tutor',
-        user_id: userId
+        user_id: userId,
+        session_status: schedule.status
       };
     }
 
@@ -117,7 +119,8 @@ export const classroomService = {
         start_time: schedule.start_time,
         end_time: schedule.end_time,
         user_role: 'student',
-        user_id: userId
+        user_id: userId,
+        session_status: schedule.status
       };
     }
 
@@ -212,6 +215,11 @@ export const classroomService = {
       where: { schedule_id: scheduleId },
       data: { status: newStatus as any }
     });
+
+    // 7. Khi kết thúc buổi học (completed): đóng phiên mở & tự chốt vắng học viên chưa vào lớp
+    if (newStatus === 'completed') {
+      await attendanceService.finalizeSessionAttendance(updated.schedule_id, updated.course_id);
+    }
 
     return {
       schedule_id: updated.schedule_id,

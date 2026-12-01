@@ -1,4 +1,4 @@
-import type { AttendanceStatus } from '@prisma/client';
+import type { AttendanceStatus, SessionStatus } from '@prisma/client';
 
 export interface ClassroomAccessResult {
   can_access: boolean;
@@ -10,6 +10,7 @@ export interface ClassroomAccessResult {
   end_time: Date;
   user_role: 'student' | 'tutor';
   user_id: string;
+  session_status?: SessionStatus;
 }
 
 export interface ClassroomAccessResponse {
@@ -55,6 +56,34 @@ export interface AttendanceTrackingResult {
   access_logs: AttendanceAccessLogItem[];
   is_manual_override: boolean;
   note: string | null;
+}
+
+export interface StudentAttendanceDetailItem extends Omit<AttendanceTrackingResult, 'attendance_id'> {
+  attendance_id: string | null;
+  student_name: string;
+  student_avatar: string | null;
+  marked_by_tutor_id: string | null;
+}
+
+export interface SessionAttendanceOverview {
+  schedule_id: string;
+  course_id: string;
+  course_title: string;
+  session_number: number;
+  session_title: string | null;
+  session_status: SessionStatus;
+  start_time: Date;
+  end_time: Date;
+  students: StudentAttendanceDetailItem[];
+}
+
+export interface OverrideAttendanceInput {
+  scheduleId: string;
+  studentId: string;
+  status: AttendanceStatus;
+  note?: string | null;
+  tutorUserId: string;
+  tutorRole: string;
 }
 
 

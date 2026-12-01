@@ -1,8 +1,27 @@
+import type { AttendanceStatus } from '@prisma/client';
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { classroomService, ClassroomAccessError } from '../services/classroom.service';
 import { attendanceService, AttendanceError } from '../services/attendance.service';
 import type { AttendanceTrackingResult } from '../types/classroom.types';
+
+function sendAttendanceError(res: Response, error: unknown, actionLabel: string): void {
+  if (error instanceof AttendanceError) {
+    res.status(error.statusCode).json({
+      success: false,
+      error: error.message
+    });
+    return;
+  }
+
+  const errorMessage =
+    error instanceof Error ? error.message : `Lỗi hệ thống khi ${actionLabel.toLowerCase()}`;
+  console.error(`Error in ${actionLabel}:`, error);
+  res.status(500).json({
+    success: false,
+    error: errorMessage
+  });
+}
 
 async function handleStudentAttendanceAction(
   req: AuthenticatedRequest,
@@ -41,20 +60,7 @@ async function handleStudentAttendanceAction(
       data: result
     });
   } catch (error: unknown) {
-    if (error instanceof AttendanceError) {
-      res.status(error.statusCode).json({
-        success: false,
-        error: error.message
-      });
-      return;
-    }
-
-    const errorMessage = error instanceof Error ? error.message : `Lỗi hệ thống khi ${actionLabel.toLowerCase()}`;
-    console.error(`Error in ${actionLabel}:`, error);
-    res.status(500).json({
-      success: false,
-      error: errorMessage
-    });
+    sendAttendanceError(res, error, actionLabel);
   }
 }
 
@@ -184,5 +190,85 @@ export const classroomController = {
     await handleStudentAttendanceAction(req, res, 'Ghi nhận giờ rời lớp', (scheduleId, userId) =>
       attendanceService.recordLeave(scheduleId, userId)
     );
+  },
+
+  /**
+   * [BE-ATT-02] GET /api/classroom/:scheduleId/attendance
+   */
+  async getAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id || req.user?.userId || req.user?.user_id;
+      const userRole = req.user?.role || req.user?.user_metadata?.role;
+      const scheduleId = Array.isArray(req.params.scheduleId)
+        ? req.params.scheduleId[0]
+        : (req.params.scheduleId as string);
+
+      if (!userId || !userRole) {
+        res.status(401).json({
+          success: false,
+          error: 'Unauthorized: Bạn cần đăng nhập để thực hiện hành động này'
+        });
+        return;
+      }
+
+      const data = await attendanceService.getSessionAttendance(scheduleId, userId, userRole);
+
+      res.status(200).json({
+        success: true,
+        data
+      });
+    } catch (error: unknown) {
+      sendAttendanceError(res, error, 'Lấy danh sách điểm danh');
+    }
+  },
+
+  /**
+   * [BE-ATT-02] PATCH /api/classroom/:scheduleId/attendance/:studentId
+   */
+  async overrideAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id || req.user?.userId || req.user?.user_id;
+      const userRole = req.user?.role || req.user?.user_metadata?.role;
+      const scheduleId = Array.isArray(req.params.scheduleId)
+        ? req.params.scheduleId[0]
+        : (req.params.scheduleId as string);
+      const studentId = Array.isArray(req.params.studentId)
+        ? req.params.studentId[0]
+        : (req.params.studentId as string);
+
+      if (!userId || !userRole) {
+        res.status(401).json({
+          success: false,
+          error: 'Unauthorized: Bạn cần đăng nhập để thực hiện hành động này'
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as { status?: unknown; note?: unknown };
+      if (typeof body.status !== 'string' || !body.status.trim()) {
+        res.status(400).json({
+          success: false,
+          error: 'Trường status là bắt buộc (present | late | absent | excused)'
+        });
+        return;
+      }
+
+      const data = await attendanceService.overrideAttendanceStatus({
+        scheduleId,
+        studentId,
+        status: body.status.trim() as AttendanceStatus,
+        note: typeof body.note === 'string' ? body.note : null,
+        tutorUserId: userId,
+        tutorRole: userRole
+      });
+
+      res.status(200).json({
+        success: true,
+        message: 'Cập nhật trạng thái điểm danh thành công',
+        data
+      });
+    } catch (error: unknown) {
+      sendAttendanceError(res, error, 'Cập nhật trạng thái điểm danh');
+    }
   }
 };

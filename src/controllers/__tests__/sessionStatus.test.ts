@@ -16,6 +16,19 @@ vi.mock('../../config/prisma', () => ({
   }
 }));
 
+vi.mock('../../services/attendance.service', () => ({
+  attendanceService: {
+    finalizeSessionAttendance: vi.fn().mockResolvedValue(undefined)
+  },
+  AttendanceError: class AttendanceError extends Error {
+    statusCode: number;
+    constructor(message: string, statusCode = 400) {
+      super(message);
+      this.statusCode = statusCode;
+    }
+  }
+}));
+
 import { prisma } from '../../config/prisma';
 
 // Helper tạo mock Response
