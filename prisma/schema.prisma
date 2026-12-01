@@ -480,6 +480,17 @@ model CourseDay {
 }
 
 // ================================================================
+// ENUM: lesson_summary_status
+// Mô tả: Trạng thái xử lý AI trích xuất văn bản & tóm tắt bài giảng Video.
+// ================================================================
+enum LessonSummaryStatus {
+  none       // Chưa tạo tóm tắt AI
+  processing // Đang xử lý trích xuất video/audio và gọi AI tóm tắt
+  completed  // Đã có bản tóm tắt AI hoàn chỉnh
+  failed     // Xử lý thất bại (VD: video private/unlisted không tự đọc được)
+}
+
+// ================================================================
 // BẢNG: course_lessons
 // Mô tả: Quản lý danh sách bài giảng Video cho khóa học loại `video` (pre-recorded).
 // Quan hệ: Liên kết 1-N với courses (course_id).
@@ -495,11 +506,20 @@ model CourseLesson {
   video_url   String // Đường dẫn xem Video bài giảng (lưu trên Cloud Storage / CDN)
   order_index Int     @default(1) // Thứ tự sắp xếp bài học trong khóa (1, 2, 3...)
 
-  // 3. Timestamps
+  // 3. AI Transcript & Summary
+  summary_status     LessonSummaryStatus @default(none) // Trạng thái xử lý trích xuất & tóm tắt AI
+  ai_summary         Json?               // JSON tóm tắt bài học: { overview, key_points[], keywords[], timestamps[] }
+  transcript         String?             // Văn bản trích xuất từ video bài giảng
+  summary_error      String?             // Chi tiết lỗi nếu quá trình tóm tắt AI thất bại
+  summary_model      String?             // Phiên bản mô hình AI đã dùng (VD: "gemini-2.5-flash")
+  summary_updated_at DateTime?           @db.Timestamptz // Thời điểm cập nhật tóm tắt AI gần nhất
+
+  // 4. Timestamps
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo bài học
   updated_at DateTime @default(now()) @db.Timestamptz // Thời điểm cập nhật bài học gần nhất
 
-  course Course @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  course  Course @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  quizzes Quiz[]
 
   @@index([course_id, order_index], map: "idx_lessons_course_order")
   @@map("course_lessons")
@@ -982,8 +1002,9 @@ enum QuizStatus {
 // ================================================================
 model Quiz {
   // 1. Primary Key & Foreign Keys
-  quiz_id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid // Khóa chính UUID cho bài quiz
-  course_id String @db.Uuid // Khóa ngoại liên kết tới courses.course_id (Xóa khóa học -> xóa các bài quiz)
+  quiz_id   String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid // Khóa chính UUID cho bài quiz
+  course_id String  @db.Uuid // Khóa ngoại liên kết tới courses.course_id (Xóa khóa học -> xóa các bài quiz)
+  lesson_id String? @db.Uuid // Khóa ngoại tùy chọn liên kết tới course_lessons.lesson_id (Quiz sinh từ tóm tắt bài học)
 
   // 2. Quiz Metadata & Rules
   title              String // Tiêu đề bài kiểm tra (VD: "Kiểm tra 15 phút - Đạo hàm & Tiệm cận")
@@ -1002,10 +1023,12 @@ model Quiz {
 
   // Relations
   course    Course         @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  lesson    CourseLesson?  @relation(fields: [lesson_id], references: [lesson_id], onDelete: SetNull)
   questions QuizQuestion[]
   attempts  QuizAttempt[]
 
   @@index([course_id, status], map: "idx_quizzes_course")
+  @@index([lesson_id], map: "idx_quizzes_lesson")
   @@map("quizzes")
 }
 
