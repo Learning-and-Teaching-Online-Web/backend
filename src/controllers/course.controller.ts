@@ -1,6 +1,30 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
-import { courseService } from '../services/course.service';
+import { cleanupUploadedTempFile } from '../middlewares/upload.middleware';
+import {
+  CourseServiceError,
+  courseService,
+  type LessonMutationInput,
+  type UploadedLessonMedia
+} from '../services/course.service';
+import type { UpdateLessonSummaryPayload } from '../types/lessonSummary.types';
+
+function resolveCourseErrorStatus(error: unknown, fallbackStatus = 400): { status: number; message: string } {
+  if (error instanceof CourseServiceError) {
+    return { status: error.statusCode, message: error.message };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return { status: fallbackStatus, message };
+}
+
+function extractUploadedMedia(req: AuthenticatedRequest): UploadedLessonMedia | undefined {
+  if (!req.file?.path) return undefined;
+  return {
+    path: req.file.path,
+    mimetype: req.file.mimetype,
+    originalname: req.file.originalname
+  };
+}
 
 export const courseController = {
   // Create a new course
@@ -98,40 +122,59 @@ export const courseController = {
 
   // Add lesson to a course
   async addLesson(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const uploadedFile = extractUploadedMedia(req);
     try {
       const userId = req.user?.id;
       const courseId = req.params.id as string;
 
       if (!userId) {
+        await cleanupUploadedTempFile(uploadedFile?.path);
         res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
         return;
       }
 
-      const result = await courseService.addLesson(userId, courseId, req.body);
+      const result = await courseService.addLesson(
+        userId,
+        courseId,
+        (req.body || {}) as LessonMutationInput,
+        uploadedFile
+      );
       res.status(201).json({ success: true, message: 'Thêm bài giảng video thành công', data: result });
-    } catch (error: any) {
+    } catch (error: unknown) {
+      await cleanupUploadedTempFile(uploadedFile?.path);
       console.error('Error in addLesson controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 
   // Update a lesson in a course
   async updateLesson(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const uploadedFile = extractUploadedMedia(req);
     try {
       const userId = req.user?.id;
       const courseId = req.params.id as string;
       const lessonId = req.params.lessonId as string;
 
       if (!userId) {
+        await cleanupUploadedTempFile(uploadedFile?.path);
         res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
         return;
       }
 
-      const result = await courseService.updateLesson(userId, courseId, lessonId, req.body);
+      const result = await courseService.updateLesson(
+        userId,
+        courseId,
+        lessonId,
+        (req.body || {}) as LessonMutationInput,
+        uploadedFile
+      );
       res.status(200).json({ success: true, message: 'Cập nhật bài giảng video thành công', data: result });
-    } catch (error: any) {
+    } catch (error: unknown) {
+      await cleanupUploadedTempFile(uploadedFile?.path);
       console.error('Error in updateLesson controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 
@@ -149,9 +192,106 @@ export const courseController = {
 
       const result = await courseService.deleteLesson(userId, courseId, lessonId);
       res.status(200).json({ success: true, message: 'Xóa bài giảng video thành công', data: result });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error in deleteLesson controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  /**
+   * [BE-SUM-02] POST /api/courses/:id/lessons/:lessonId/summarize
+   */
+  async summarizeLesson(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const uploadedFile = extractUploadedMedia(req);
+    try {
+      const userId = req.user?.id;
+      const courseId = req.params.id as string;
+      const lessonId = req.params.lessonId as string;
+
+      if (!userId) {
+        await cleanupUploadedTempFile(uploadedFile?.path);
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const body = (req.body || {}) as { video_url?: unknown; duration_seconds?: unknown };
+      const result = await courseService.triggerLessonSummary(userId, courseId, lessonId, {
+        videoUrl: typeof body.video_url === 'string' ? body.video_url : undefined,
+        durationSeconds:
+          body.duration_seconds !== undefined && Number.isFinite(Number(body.duration_seconds))
+            ? Number(body.duration_seconds)
+            : undefined,
+        uploadedFile
+      });
+
+      res.status(202).json({
+        success: true,
+        message: 'Đã tiếp nhận yêu cầu tạo tóm tắt bài học bằng AI.',
+        data: result
+      });
+    } catch (error: unknown) {
+      await cleanupUploadedTempFile(uploadedFile?.path);
+      console.error('Error in summarizeLesson controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  /**
+   * [BE-SUM-02] PATCH /api/courses/:id/lessons/:lessonId/summary
+   */
+  async updateLessonSummary(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const courseId = req.params.id as string;
+      const lessonId = req.params.lessonId as string;
+
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const result = await courseService.updateLessonSummary(
+        userId,
+        courseId,
+        lessonId,
+        (req.body || {}) as UpdateLessonSummaryPayload
+      );
+
+      res.status(200).json({
+        success: true,
+        message: 'Cập nhật nội dung tóm tắt bài học thành công.',
+        data: result
+      });
+    } catch (error: unknown) {
+      console.error('Error in updateLessonSummary controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  /**
+   * [BE-SUM-02] GET /api/courses/:id/lessons/:lessonId/summary
+   */
+  async getLessonSummary(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      const courseId = req.params.id as string;
+      const lessonId = req.params.lessonId as string;
+
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const result = await courseService.getLessonSummary(userId, userRole, courseId, lessonId);
+      res.status(200).json({ success: true, data: result });
+    } catch (error: unknown) {
+      console.error('Error in getLessonSummary controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 

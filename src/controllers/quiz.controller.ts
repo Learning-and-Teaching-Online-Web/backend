@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
-import { quizRepository } from '../repositories/quiz.repository';
+import { quizRepository, type QuizLessonContextRecord } from '../repositories/quiz.repository';
 import { prisma } from '../config/prisma';
 import {
   quizService,
@@ -10,13 +10,40 @@ import {
 import { aiService, parseQuizAiResponse } from '../services/ai.service';
 import { env } from '../config/env';
 import type { GeneratedQuizPayload, QuizDifficulty } from '../types/ai.types';
+import { CourseServiceError, type LessonAiSummaryData } from '../types/lessonSummary.types';
 
 interface GenerateQuizRequestBody {
   courseId?: unknown;
+  lessonId?: unknown;
   topic?: unknown;
   difficulty?: unknown;
   numQuestions?: unknown;
   courseTitle?: unknown;
+}
+
+function buildLessonQuizContext(lesson: QuizLessonContextRecord): string {
+  const parts: string[] = [];
+  const rawSummary = lesson.ai_summary as Partial<LessonAiSummaryData> | null;
+
+  if (rawSummary && typeof rawSummary === 'object') {
+    if (typeof rawSummary.overview === 'string' && rawSummary.overview.trim()) {
+      parts.push(`Tóm tắt tổng quan: ${rawSummary.overview.trim()}`);
+    }
+    if (Array.isArray(rawSummary.key_points) && rawSummary.key_points.length > 0) {
+      parts.push(`Kiến thức trọng tâm:\n- ${rawSummary.key_points.join('\n- ')}`);
+    }
+    if (Array.isArray(rawSummary.keywords) && rawSummary.keywords.length > 0) {
+      parts.push(`Từ khóa: ${rawSummary.keywords.join(', ')}`);
+    }
+  }
+
+  if (typeof lesson.transcript === 'string' && lesson.transcript.trim()) {
+    parts.push(`Trích đoạn lời giảng:\n${lesson.transcript.trim().slice(0, 3000)}`);
+  } else if (parts.length === 0 && typeof lesson.description === 'string' && lesson.description.trim()) {
+    parts.push(`Mô tả bài học: ${lesson.description.trim()}`);
+  }
+
+  return parts.join('\n\n');
 }
 
 const VALID_DIFFICULTIES: readonly QuizDifficulty[] = ['easy', 'medium', 'hard'];
@@ -270,7 +297,7 @@ export const quizController = {
   async generateQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const body = (req.body || {}) as GenerateQuizRequestBody;
-      const { courseId, topic, difficulty, numQuestions, courseTitle } = body;
+      const { courseId, lessonId, topic, difficulty, numQuestions, courseTitle } = body;
 
       if (typeof topic !== 'string' || !topic.trim()) {
         res.status(400).json({
@@ -298,6 +325,44 @@ export const quizController = {
         return;
       }
 
+      const trimmedLessonId = typeof lessonId === 'string' ? lessonId.trim() : '';
+      let matchedLesson: QuizLessonContextRecord | null = null;
+      let lessonSummaryContext = '';
+
+      if (trimmedLessonId) {
+        const userId = typeof req.user?.id === 'string' ? req.user.id : '';
+        if (!userId) {
+          res.status(401).json({
+            success: false,
+            error: 'Xác thực tài khoản thất bại'
+          });
+          return;
+        }
+
+        const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+        const { courseService } = await import('../services/course.service');
+        await courseService.verifyCourseAccessForUser(userId, userRole, trimmedCourseId);
+
+        matchedLesson = await quizRepository.findLessonForQuizById(trimmedLessonId);
+        if (!matchedLesson) {
+          res.status(404).json({
+            success: false,
+            error: 'Không tìm thấy bài học tương ứng với lessonId đã chọn.'
+          });
+          return;
+        }
+
+        if (matchedLesson.course_id !== trimmedCourseId) {
+          res.status(400).json({
+            success: false,
+            error: 'Bài học (lessonId) không thuộc khóa học đã chọn.'
+          });
+          return;
+        }
+
+        lessonSummaryContext = buildLessonQuizContext(matchedLesson);
+      }
+
       const parsedNumQuestions =
         typeof numQuestions === 'number' && Number.isFinite(numQuestions)
           ? numQuestions
@@ -312,7 +377,9 @@ export const quizController = {
         topic: topic.trim(),
         difficulty: normalizeDifficulty(difficulty),
         numQuestions: parsedNumQuestions,
-        courseTitle: resolvedCourseTitle
+        courseTitle: resolvedCourseTitle,
+        ...(matchedLesson ? { lessonTitle: matchedLesson.title } : {}),
+        ...(lessonSummaryContext ? { lessonSummaryContext } : {})
       });
 
       const quizPayload: GeneratedQuizPayload = parseQuizAiResponse(rawJson);
@@ -326,6 +393,7 @@ export const quizController = {
 
       const savedQuiz = await quizRepository.saveQuizWithQuestions({
         course_id: course.course_id,
+        ...(matchedLesson ? { lesson_id: matchedLesson.lesson_id } : {}),
         title: quizPayload.title?.trim() || `Bài kiểm tra: ${topic.trim()}`,
         description: `Đề thi trắc nghiệm AI chủ đề "${topic.trim()}"`,
         max_attempts: 5,
@@ -341,6 +409,13 @@ export const quizController = {
         data: savedQuiz
       });
     } catch (error: unknown) {
+      if (error instanceof CourseServiceError) {
+        res.status(error.statusCode).json({
+          success: false,
+          error: error.message
+        });
+        return;
+      }
       console.error('Error in generateQuiz:', error);
       const message = error instanceof Error ? error.message : 'Đã xảy ra lỗi khi sinh đề bài kiểm tra.';
       res.status(500).json({

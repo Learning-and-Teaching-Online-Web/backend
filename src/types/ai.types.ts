@@ -21,6 +21,8 @@ export interface GenerateQuizPromptParams {
   difficulty?: QuizDifficulty;
   numQuestions?: number;
   courseTitle?: string;
+  lessonTitle?: string;
+  lessonSummaryContext?: string;
 }
 
 export interface AiGenerationOptions {

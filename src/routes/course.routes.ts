@@ -3,6 +3,7 @@ import { courseController } from '../controllers/course.controller';
 import { courseCommentController } from '../controllers/courseComment.controller';
 import { documentController } from '../controllers/document.controller';
 import { verifyAuth, requireRole, requireApprovedTutor } from '../middlewares/auth.middleware';
+import { optionalLessonMediaUpload } from '../middlewares/upload.middleware';
 
 const courseRoutes = Router();
 
@@ -23,10 +24,36 @@ courseRoutes.post('/:courseId/documents', verifyAuth, requireApprovedTutor, docu
 courseRoutes.patch('/documents/:docId', verifyAuth, requireApprovedTutor, documentController.update);
 courseRoutes.delete('/documents/:docId', verifyAuth, requireApprovedTutor, documentController.delete);
 
-// Lesson routes (CourseLesson video lectures for Offline courses)
-courseRoutes.post('/:id/lessons', verifyAuth, requireApprovedTutor, courseController.addLesson);
-courseRoutes.patch('/:id/lessons/:lessonId', verifyAuth, requireApprovedTutor, courseController.updateLesson);
+// Lesson routes (CourseLesson video lectures & AI summary)
+courseRoutes.post(
+  '/:id/lessons',
+  verifyAuth,
+  requireApprovedTutor,
+  optionalLessonMediaUpload,
+  courseController.addLesson
+);
+courseRoutes.patch(
+  '/:id/lessons/:lessonId',
+  verifyAuth,
+  requireApprovedTutor,
+  optionalLessonMediaUpload,
+  courseController.updateLesson
+);
 courseRoutes.delete('/:id/lessons/:lessonId', verifyAuth, requireApprovedTutor, courseController.deleteLesson);
+courseRoutes.get('/:id/lessons/:lessonId/summary', verifyAuth, courseController.getLessonSummary);
+courseRoutes.post(
+  '/:id/lessons/:lessonId/summarize',
+  verifyAuth,
+  requireApprovedTutor,
+  optionalLessonMediaUpload,
+  courseController.summarizeLesson
+);
+courseRoutes.patch(
+  '/:id/lessons/:lessonId/summary',
+  verifyAuth,
+  requireApprovedTutor,
+  courseController.updateLessonSummary
+);
 
 courseRoutes.get('/:id', courseController.detail);
 
