@@ -25,12 +25,14 @@ export const advisorConfig = {
 
   /**
    * Ngưỡng độ tương đồng cosine (0–1) của chunk tốt nhất để xếp mức tự tin.
-   * Đã hiệu chỉnh trên DB demo (gemini-embedding-001, 1536 chiều): câu đúng chủ đề ≈ 0.74–0.76,
-   * câu lạc đề ≈ 0.57–0.68. Cần chỉnh lại khi có bộ câu hỏi mẫu (LEAD-ADV-02).
+   * Đã hiệu chỉnh bằng scripts/eval-advisor-retrieval.ts trên bộ 36 câu chuẩn (gemini-embedding-001, 1536 chiều,
+   * DB demo 14 khóa): câu có đáp án đúng 0.636–0.797 (TB 0.727), câu lạc đề 0.564–0.689 (TB 0.607).
+   * Ngưỡng tách tốt nhất là 0.63: cho qua 100% câu có đáp án và chặn 80% câu lạc đề.
+   * Hai nhóm vẫn chồng lấn nhẹ (0.636–0.689) nên cần chạy lại script khi danh mục khóa học thay đổi nhiều.
    */
   confidence: {
     highSimilarity: 0.72,
-    mediumSimilarity: 0.62,
+    mediumSimilarity: 0.63,
     /** Khi chỉ có tìm theo ký tự (embedding lỗi): điểm word_similarity tương ứng. */
     lexicalHigh: 0.7,
     lexicalMedium: 0.45,
