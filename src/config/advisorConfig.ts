@@ -1,0 +1,55 @@
+/**
+ * Các ngưỡng và trọng số của bộ truy hồi lai (Hybrid Retriever) [BE-ADV-05].
+ * Gom về một chỗ để chỉnh khi đánh giá bộ câu hỏi mẫu (LEAD-ADV-02) mà không phải sửa logic.
+ */
+export const advisorConfig = {
+  /** Hằng số k của Reciprocal Rank Fusion: điểm = 1 / (k + hạng). */
+  rrfK: 60,
+
+  /** Số chunk lấy về từ mỗi lượt tìm vector / tìm theo ký tự. */
+  vectorTopK: 20,
+  lexicalTopK: 20,
+  /** Điểm word_similarity (pg_trgm) tối thiểu để một chunk được coi là khớp theo ký tự. */
+  lexicalMinScore: 0.25,
+
+  /** Số ứng viên tối đa trả về. */
+  maxCandidates: 5,
+  /** Số chính sách tối đa trả về cho câu hỏi về quy trình. */
+  maxPolicies: 3,
+  /** Số môn hiển thị trong danh mục gợi ý khi không tìm thấy gì. */
+  maxFacets: 10,
+
+  /** Bộ nhớ tạm cho embedding của câu truy vấn. */
+  embedCacheMaxEntries: 200,
+  embedCacheTtlMs: 10 * 60 * 1000,
+
+  /**
+   * Ngưỡng độ tương đồng cosine (0–1) của chunk tốt nhất để xếp mức tự tin.
+   * Đã hiệu chỉnh trên DB demo (gemini-embedding-001, 1536 chiều): câu đúng chủ đề ≈ 0.74–0.76,
+   * câu lạc đề ≈ 0.57–0.68. Cần chỉnh lại khi có bộ câu hỏi mẫu (LEAD-ADV-02).
+   */
+  confidence: {
+    highSimilarity: 0.72,
+    mediumSimilarity: 0.62,
+    /** Khi chỉ có tìm theo ký tự (embedding lỗi): điểm word_similarity tương ứng. */
+    lexicalHigh: 0.7,
+    lexicalMedium: 0.45,
+    /** Thiếu từ bằng này ô thông tin quan trọng trở lên thì không quá MEDIUM. */
+    missingSlotsCap: 2
+  },
+
+  /** Điểm cuối = relevance * relevanceWeight + business * businessWeight. */
+  relevanceWeight: 0.75,
+  businessWeight: 0.25,
+  business: {
+    gradeMatch: 0.4,
+    withinBudget: 0.3,
+    highRating: 0.2,
+    goodRating: 0.1,
+    hasSeats: 0.1,
+    highRatingThreshold: 4.5,
+    goodRatingThreshold: 4
+  }
+} as const;
+
+export type AdvisorConfig = typeof advisorConfig;
