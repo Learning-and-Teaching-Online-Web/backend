@@ -40,25 +40,28 @@ export const GOLDEN_SET: readonly GoldenCase[] = [
   { id: 'a07', group: 'a', query: 'Khóa học C++ cho người mất gốc', expectTitle: 'c\\+\\+' },
   { id: 'a08', group: 'a', query: 'React nâng cao: hooks, context, Redux Toolkit', expectTitle: 'react.*nang cao' },
   { id: 'a09', group: 'a', query: 'Khóa học triết học Mác Lênin', expectTitle: 'triet hoc' },
-  { id: 'a10', group: 'a', query: 'Khóa JavaScript siêu cấp', expectTitle: 'js sieu cap' },
+  { id: 'a11', group: 'a', query: 'Khóa luyện thi IELTS 6.5', expectTitle: 'ielts' },
+  { id: 'a12', group: 'a', query: 'Học Vật lý 12 điện xoay chiều', expectTitle: 'vat ly 12' },
+  { id: 'a13', group: 'a', query: 'Khóa Tin học văn phòng Word Excel', expectTitle: 'tin hoc van phong' },
+  { id: 'a10', group: 'a', query: 'Khóa JavaScript siêu cấp', expectTitle: 'javascript nang cao' },
 
   // b — mơ hồ về mục tiêu
   { id: 'b01', group: 'b', query: 'Mình muốn làm web nhưng chưa biết bắt đầu từ đâu', expectTitle: 'react|nodejs|fullstack|database' },
   { id: 'b02', group: 'b', query: 'Muốn đi làm backend thì nên học gì', expectTitle: 'nodejs|spring|java|database' },
-  { id: 'b03', group: 'b', query: 'Mình muốn học lập trình để xin việc', expectTitle: 'react|java|python|nodejs|c\\+\\+|js|fullstack' },
+  { id: 'b03', group: 'b', query: 'Mình muốn học lập trình để xin việc', expectTitle: 'react|java|python|nodejs|c\\+\\+|js|javascript|fullstack' },
   { id: 'b04', group: 'b', query: 'Muốn tạo trang web bán hàng online', expectTitle: 'react|nodejs|fullstack|database' },
-  { id: 'b05', group: 'b', query: 'Ngôn ngữ lập trình nào dễ nhất cho người mới', expectTitle: 'python|java|c\\+\\+|js' },
+  { id: 'b05', group: 'b', query: 'Ngôn ngữ lập trình nào dễ nhất cho người mới', expectTitle: 'python|java|c\\+\\+|js|javascript' },
   { id: 'b06', group: 'b', query: 'Học cách lưu trữ và quản lý dữ liệu cho ứng dụng', expectTitle: 'database' },
   { id: 'b07', group: 'b', query: 'Mình cần ôn môn chính trị để qua môn đại học', expectTitle: 'triet hoc' },
   { id: 'b08', group: 'b', query: 'Muốn tự viết API cho ứng dụng của mình', expectTitle: 'nodejs|rest api|spring' },
 
   // c — mơ hồ về hoàn cảnh
   { id: 'c01', group: 'c', query: 'Con mình mất gốc lập trình C++, sắp thi', expectTitle: 'c\\+\\+' },
-  { id: 'c02', group: 'c', query: 'Mình đi làm cả ngày, chỉ rảnh buổi tối, muốn học lập trình online', expectTitle: 'react|java|python|nodejs|js|database|fullstack' },
-  { id: 'c03', group: 'c', query: 'Em là sinh viên năm nhất, ngân sách hạn chế, muốn học thử miễn phí', expectTitle: 'python|js sieu cap|thi test' },
+  { id: 'c02', group: 'c', query: 'Mình đi làm cả ngày, chỉ rảnh buổi tối, muốn học lập trình online', expectTitle: 'react|java|python|nodejs|js|javascript|database|fullstack' },
+  { id: 'c03', group: 'c', query: 'Em là sinh viên năm nhất, ngân sách hạn chế, muốn học thử miễn phí', expectTitle: 'python|javascript nang cao|thi test' },
   { id: 'c04', group: 'c', query: 'Mình bị mất gốc Java từ hồi đại học, giờ muốn học lại', expectTitle: '\\bjava\\b' },
-  { id: 'c05', group: 'c', query: 'Bé nhà mình ngại giao tiếp, nên học gì', expectLow: true },
-  { id: 'c06', group: 'c', query: 'Con mình lớp 9 sắp thi vào 10, mất gốc Toán', expectLow: true },
+  { id: 'c05', group: 'c', query: 'Bé nhà mình ngại giao tiếp, nên học gì', expectTitle: 'tre em' },
+  { id: 'c06', group: 'c', query: 'Con mình lớp 9 sắp thi vào 10, mất gốc Toán', expectTitle: 'toan 9' },
 
   // d — không dấu / viết tắt / sai chính tả
   { id: 'd01', group: 'd', query: 'khoa hoc reactjs co ban', expectTitle: 'react' },
@@ -74,5 +77,5 @@ export const GOLDEN_SET: readonly GoldenCase[] = [
   { id: 'x01', group: 'x', query: 'Hôm nay thời tiết thế nào', expectLow: true },
   { id: 'x02', group: 'x', query: 'Cho mình công thức nấu phở bò', expectLow: true },
   { id: 'x03', group: 'x', query: 'Mình muốn học gì đó hay hay', expectLow: true, vague: true },
-  { id: 'x04', group: 'x', query: 'Luyện thi IELTS 7.0 trong 3 tháng', expectLow: true }
+  { id: 'x04', group: 'x', query: 'Học nhảy hiện đại cho người mới', expectLow: true }
 ];
