@@ -2,6 +2,13 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
+/** Đọc số không âm từ biến môi trường; giá trị rỗng/không hợp lệ ➜ dùng mặc định (0 vẫn hợp lệ). */
+function parseNonNegativeNumber(raw: string | undefined, fallback: number): number {
+    if (raw === undefined || raw.trim() === "") return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 export const env = {
     port: Number(process.env.PORT) || 5000,
 
@@ -34,4 +41,6 @@ export const env = {
     geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
     /** Số chiều vector của chỉ mục tư vấn (phải khớp cột vector(1536) trong catalog_embeddings). */
     advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
+    /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; 0 = tắt job. */
+    advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 30),
 };

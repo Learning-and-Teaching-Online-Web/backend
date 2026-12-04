@@ -1,5 +1,6 @@
 import { adminRepository } from '../repositories/admin.repository';
 import { prisma } from '../config/prisma';
+import { markDirty, markTutorDirty, markUserDirty } from './advisorIndexer.service';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
 
 export const adminService = {
@@ -35,7 +36,9 @@ export const adminService = {
     if (user.role === 'admin') {
       throw new Error('Không thể thay đổi trạng thái của tài khoản Quản trị viên!');
     }
-    return await adminRepository.updateUserStatus(userId, status as UserStatus);
+    const updatedUser = await adminRepository.updateUserStatus(userId, status as UserStatus);
+    markUserDirty(userId);
+    return updatedUser;
   },
 
   async updateUserRole(userId: string, role: string) {
@@ -74,7 +77,9 @@ export const adminService = {
     if (status === 'rejected' && !adminNote?.trim()) {
       throw new Error('Vui lòng nhập lý do từ chối hồ sơ.');
     }
-    return await adminRepository.updateTutorVerificationStatus(tutorId, status as VerificationStatus, adminNote);
+    const profile = await adminRepository.updateTutorVerificationStatus(tutorId, status as VerificationStatus, adminNote);
+    markTutorDirty(tutorId, { includeCourses: true });
+    return profile;
   },
 
   async getTutorCertificates(tutorId: string) {
@@ -108,7 +113,9 @@ export const adminService = {
     if (!Object.values(CourseStatus).includes(status as CourseStatus)) {
       throw new Error('Trạng thái khóa học không hợp lệ');
     }
-    return await adminRepository.updateCourseStatus(courseId, status as CourseStatus);
+    const course = await adminRepository.updateCourseStatus(courseId, status as CourseStatus);
+    markDirty('course', courseId);
+    return course;
   },
 
   async getTransactions(query: any) {
