@@ -11,9 +11,12 @@ import {
 import { env } from '../config/env';
 import type {
   AiGenerationOptions,
+  EmbedTextsOptions,
+  EmbedTextsResult,
   GeneratedQuizPayload,
   GenerateQuizPromptParams
 } from '../types/ai.types';
+import { normalizeL2 } from '../utils/vector.util';
 
 /** Danh sách model dự phòng theo thứ tự ưu tiên nếu model chính bị 503 / 404 / trả rỗng. */
 export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
@@ -414,8 +417,95 @@ async function executeGenerateContentWithFallback(params: {
   throw new Error(formatGeminiErrorMessage(lastError));
 }
 
+/** Số chuỗi tối đa mỗi lần gọi embedContent. */
+export const EMBEDDING_BATCH_SIZE = 50;
+const DEFAULT_EMBED_MAX_ATTEMPTS = 3;
+
+/**
+ * Tạo embedding cho nhiều chuỗi theo lô (≤ 50 chuỗi/lô), tự retry khi lỗi tạm thời (503/429...).
+ * - Kết quả giữ đúng thứ tự đầu vào.
+ * - Kiểm tra số vector và độ dài từng vector đúng `dimension`; sai ➜ ném lỗi, không trả dữ liệu rác.
+ * - Mặc định chuẩn hóa L2 từng vector.
+ */
+export async function embedTexts(
+  texts: readonly string[],
+  options: EmbedTextsOptions = {}
+): Promise<EmbedTextsResult> {
+  const model = options.model?.trim() || env.geminiEmbeddingModel;
+  const dimension = options.dimension ?? env.advisorEmbedDim;
+  const taskType = options.taskType ?? 'RETRIEVAL_DOCUMENT';
+  const batchSize = Math.max(1, Math.min(options.batchSize ?? EMBEDDING_BATCH_SIZE, EMBEDDING_BATCH_SIZE));
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_EMBED_MAX_ATTEMPTS);
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const shouldNormalize = options.normalize ?? true;
+
+  if (!Number.isInteger(dimension) || dimension <= 0) {
+    throw new Error(`Số chiều embedding không hợp lệ: ${String(dimension)}.`);
+  }
+  texts.forEach((text, index) => {
+    if (typeof text !== 'string' || !text.trim()) {
+      throw new Error(`Văn bản cần embed tại vị trí ${index} rỗng hoặc không hợp lệ.`);
+    }
+  });
+  if (texts.length === 0) {
+    return { vectors: [], model };
+  }
+
+  const client = getGeminiClient();
+  const vectors: number[][] = [];
+
+  for (let start = 0; start < texts.length; start += batchSize) {
+    const batch = texts.slice(start, start + batchSize);
+    let response: Awaited<ReturnType<typeof client.models.embedContent>> | null = null;
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= maxAttempts && !response; attempt += 1) {
+      if (attempt > 1 && retryDelayMs > 0) {
+        await sleep(retryDelayMs * (attempt - 1));
+      }
+      try {
+        response = await client.models.embedContent({
+          model,
+          contents: [...batch],
+          config: { taskType, outputDimensionality: dimension }
+        });
+      } catch (error: unknown) {
+        lastError = error;
+        if (classifyGeminiError(error) !== 'transient') {
+          throw new Error(formatGeminiErrorMessage(error));
+        }
+      }
+    }
+
+    if (!response) {
+      throw new Error(formatGeminiErrorMessage(lastError));
+    }
+
+    const embeddings = response.embeddings ?? [];
+    if (embeddings.length !== batch.length) {
+      throw new Error(
+        `Embedding API trả ${embeddings.length} vector nhưng gửi ${batch.length} chuỗi (lô bắt đầu từ vị trí ${start}).`
+      );
+    }
+
+    embeddings.forEach((item, offset) => {
+      const values = item.values;
+      if (!Array.isArray(values) || values.length !== dimension) {
+        throw new Error(
+          `Vector tại vị trí ${start + offset} có ${Array.isArray(values) ? values.length : 0} chiều, mong đợi ${dimension}.`
+        );
+      }
+      vectors.push(shouldNormalize ? normalizeL2(values) : [...values]);
+    });
+  }
+
+  return { vectors, model };
+}
+
 export const aiService = {
   parseQuizAiResponse,
+  embedTexts,
 
   /**
    * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn (tự retry & fallback model).
