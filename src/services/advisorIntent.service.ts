@@ -111,6 +111,7 @@ const ADVISOR_INTENT_SYSTEM_INSTRUCTION = [
   '- Học tại nhà/gia sư đến nhà -> learning_mode = offline; học qua video/tự học theo giờ rảnh -> video; học trực tuyến có giáo viên -> online.',
   '- Câu hỏi về quy trình, thanh toán, hoàn tiền, ký quỹ -> policy_faq. Hỏi về ví/đơn của chính mình -> my_status. Hỏi so sánh khóa -> compare.',
   '- Câu chào hỏi/cảm ơn -> smalltalk. Câu không liên quan học tập hoặc đòi thông tin cá nhân (số điện thoại, địa chỉ...) -> out_of_scope.',
+  '- Câu có ý muốn học/tìm khóa nhưng chưa rõ môn hay mục tiêu (VD: "muốn học gì đó", "tư vấn giúp mình") vẫn là search_course, KHÔNG phải out_of_scope: để trống thông tin chưa nói và liệt kê chúng trong missing_slots.',
   '- missing_slots: liệt kê tối đa 3 thông tin quan trọng nhất còn thiếu để tư vấn tốt hơn.',
   '- Giá tiền luôn quy ra VND (số nguyên).'
 ].join('\n');

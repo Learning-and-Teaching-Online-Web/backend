@@ -24,7 +24,9 @@ import {
   buildSearchQueries,
   clearQueryEmbeddingCache,
   computeBusinessScore,
+  dropWeakCandidates,
   fuseRankings,
+  hasSpecificNeed,
   retrieve,
   scoreConfidence
 } from '../advisorRetriever.service';
@@ -32,7 +34,7 @@ import {
 function makeIntent(overrides: Partial<AdvisorIntent> = {}): AdvisorIntent {
   return {
     intent: 'search_course',
-    slots: { learning_mode: 'any' },
+    slots: { learning_mode: 'any', subject: 'Toán' },
     rewritten_queries: ['ôn thi vào 10 môn Toán cho học sinh mất gốc, học căn bản'],
     missing_slots: [],
     confidence: 0.9,
@@ -83,7 +85,7 @@ describe('advisorRetriever — hàm thuần', () => {
       slots: { learning_mode: 'any', subject: 'Toán', grade_level: 'grade_9', goal: 'thi vào 10' }
     });
     expect(buildSearchQueries(fallback)).toEqual(['Toán lớp 9 thi vào 10']);
-    expect(buildSearchQueries(makeIntent({ rewritten_queries: [] }))).toEqual([]);
+    expect(buildSearchQueries(makeIntent({ rewritten_queries: [], slots: { learning_mode: 'any' } }))).toEqual([]);
   });
 
   it('scoreConfidence: theo ngưỡng, hạ cấp khi embedding lỗi hoặc thiếu nhiều thông tin', () => {
@@ -95,6 +97,7 @@ describe('advisorRetriever — hàm thuần', () => {
     expect(scoreConfidence({ ...base, bestSimilarity: 0.9, missingSlotCount: 2 })).toBe('MEDIUM');
     expect(scoreConfidence({ ...base, bestSimilarity: 0, bestLexical: 0.9, degraded: true })).toBe('MEDIUM');
     expect(scoreConfidence({ ...base, bestSimilarity: 0.2, bestLexical: 0.8 })).toBe('HIGH');
+    expect(scoreConfidence({ ...base, bestSimilarity: 0.9, vagueRequest: true })).toBe('LOW');
   });
 
   it('computeBusinessScore: nằm trong 0–1 và có lý do tương ứng', () => {
@@ -136,6 +139,29 @@ describe('advisorRetriever — retrieve', () => {
     expect(result.degraded).toBeUndefined();
     expect(result.facets).toBeUndefined();
     expect(mockEmbedTexts.mock.calls[0][1]).toMatchObject({ taskType: 'RETRIEVAL_QUERY' });
+  });
+
+  it('câu quá chung chung (chưa nói môn, mục tiêu, khối lớp, giá, hình thức) ➜ LOW dù có khóa gần nghĩa', async () => {
+    mockSearchRepo.vectorSearch.mockResolvedValue([courseHit('c1', 0.9)]);
+    mockPrisma.course.findMany.mockResolvedValue([courseRow('c1')]);
+
+    const result = await retrieve(makeIntent({ slots: { learning_mode: 'any' }, rewritten_queries: ['học gì đó hay hay'] }));
+
+    expect(result.confidence).toBe('LOW');
+    expect(hasSpecificNeed({ learning_mode: 'any' })).toBe(false);
+    expect(hasSpecificNeed({ learning_mode: 'any', max_price: 500000 })).toBe(true);
+    expect(hasSpecificNeed({ learning_mode: 'video' })).toBe(true);
+  });
+
+  it('loại thẻ lạc đề đi kèm: chỉ giữ ứng viên có độ tương đồng gần kết quả tốt nhất', () => {
+    const kept = dropWeakCandidates([
+      { id: 'a', similarity: 0.76, lexical_score: 0.1 },
+      { id: 'b', similarity: 0.72, lexical_score: 0.1 },
+      { id: 'c', similarity: 0.62, lexical_score: 0.1 },
+      { id: 'd', similarity: 0.6, lexical_score: 0.9 }
+    ]);
+    expect(kept.map((item) => item.id)).toEqual(['a', 'b', 'd']);
+    expect(dropWeakCandidates([{ id: 'x', similarity: 0, lexical_score: 0.3 }])).toHaveLength(1);
   });
 
   it('chỉ mục cũ: khóa vừa hidden / gia sư vừa bị từ chối bị loại ở bước nạp lại', async () => {
