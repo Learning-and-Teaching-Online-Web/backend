@@ -13,6 +13,7 @@ import classRequestRoutes from './classRequest.routes';
 import referencePriceRoutes from './referencePrice.routes';
 import gradeRoutes from './grade.routes';
 import classroomRoutes from './classroom.routes';
+import aiRoutes from './ai.routes';
 
 const rootRouter = Router();
 
@@ -30,5 +31,6 @@ rootRouter.use('/class-requests', classRequestRoutes);
 rootRouter.use('/reference-prices', referencePriceRoutes);
 rootRouter.use('/grades', gradeRoutes);
 rootRouter.use('/classroom', classroomRoutes);
+rootRouter.use('/ai', aiRoutes);
 
 export default rootRouter;
