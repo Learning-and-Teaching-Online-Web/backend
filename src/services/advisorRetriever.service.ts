@@ -213,6 +213,19 @@ async function embedQueries(queries: readonly string[]): Promise<number[][]> {
 // Hàm thuần: câu truy vấn, RRF, gộp thực thể, điểm nghiệp vụ, mức tự tin
 // ---------------------------------------------------------------------------
 
+/** Có ít nhất một thông tin cụ thể về nhu cầu học (không tính câu chào hay câu quá chung chung). */
+export function hasSpecificNeed(slots: AdvisorSlots): boolean {
+  return Boolean(
+    slots.subject ||
+      slots.goal ||
+      slots.grade_level ||
+      slots.level ||
+      slots.min_price !== undefined ||
+      slots.max_price !== undefined ||
+      slots.learning_mode !== 'any'
+  );
+}
+
 const GRADE_NUMBER_PATTERN = /(\d{1,2})/;
 
 function gradeNumber(grade: AdvisorGradeLevel | undefined): number | null {
@@ -348,8 +361,10 @@ export function scoreConfidence(params: {
   candidateCount: number;
   missingSlotCount: number;
   degraded: boolean;
+  /** Người dùng chưa nói gì cụ thể (môn, mục tiêu, khối lớp, trình độ, ngân sách, hình thức) ➜ kết quả chỉ là đoán. */
+  vagueRequest?: boolean;
 }): AdvisorConfidenceLevel {
-  if (params.candidateCount === 0) return 'LOW';
+  if (params.candidateCount === 0 || params.vagueRequest) return 'LOW';
   const thresholds = advisorConfig.confidence;
 
   const fromVector: AdvisorConfidenceLevel =
@@ -465,7 +480,19 @@ export async function fetchPublicCourseData(ids: readonly string[]): Promise<Cou
   return rows.map(toCourseData);
 }
 
-async function loadSubjectFacets(): Promise<SubjectFacet[]> {
+/** Khoảng giá thật của các khóa có phí đang công khai (VND); null nếu chưa có khóa nào. */
+export async function fetchPublicPriceRange(): Promise<{ min: number; max: number } | null> {
+  const aggregate = await prisma.course.aggregate({
+    where: { ...PUBLIC_COURSE_WHERE, price: { gt: 0 } },
+    _min: { price: true },
+    _max: { price: true }
+  });
+  const min = toNumberOrNull(aggregate._min.price);
+  const max = toNumberOrNull(aggregate._max.price);
+  return min !== null && max !== null ? { min, max } : null;
+}
+
+export async function loadSubjectFacets(): Promise<SubjectFacet[]> {
   const rows = await prisma.course.findMany({
     where: PUBLIC_COURSE_WHERE,
     select: { subject_relation: { select: { name: true } } },
@@ -480,6 +507,20 @@ async function loadSubjectFacets(): Promise<SubjectFacet[]> {
     .map(([subject, course_count]) => ({ subject, course_count }))
     .sort((a, b) => b.course_count - a.course_count || a.subject.localeCompare(b.subject))
     .slice(0, advisorConfig.maxFacets);
+}
+
+/**
+ * Loại ứng viên khớp yếu đi kèm: khi đã có kết quả khớp tốt (theo vector), chỉ giữ các ứng viên
+ * có độ tương đồng gần với kết quả tốt nhất hoặc khớp mạnh theo ký tự. Không áp dụng khi không có điểm vector.
+ */
+export function dropWeakCandidates<T extends { similarity: number; lexical_score: number }>(candidates: readonly T[]): T[] {
+  const best = Math.max(0, ...candidates.map((candidate) => candidate.similarity));
+  if (best <= 0) return [...candidates];
+  const { relativeSimilarityMargin, confidence } = advisorConfig;
+  return candidates.filter(
+    (candidate) =>
+      candidate.similarity >= best - relativeSimilarityMargin || candidate.lexical_score >= confidence.lexicalMedium
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +660,7 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const top = candidates.slice(0, advisorConfig.maxCandidates);
+  const top = dropWeakCandidates(candidates).slice(0, advisorConfig.maxCandidates);
 
   // 6. Mức tự tin: theo chunk khớp tốt nhất của các ứng viên còn lại, hoặc chính sách khớp nhất.
   const catalogResult = searchesCatalog;
@@ -635,7 +676,8 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
     bestLexical,
     candidateCount: catalogResult ? top.length : policies.length,
     missingSlotCount: missingSlots.length,
-    degraded
+    degraded,
+    vagueRequest: catalogResult && !hasSpecificNeed(intent.slots)
   });
 
   const result: RetrievalResult = { candidates: top, policies, confidence, missing_slots: missingSlots };
