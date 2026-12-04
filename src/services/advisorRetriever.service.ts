@@ -452,6 +452,19 @@ function mentionsGrade(course: CourseCandidateData, grade: number | null): boole
   return new RegExp(`\\blop\\s*${grade}\\b`).test(text);
 }
 
+/**
+ * Nạp lại dữ liệu công khai của các khóa học theo id (chỉ khóa published của gia sư approved + active).
+ * Dùng cho các công cụ nghiệp vụ cần số liệu mới nhất từ DB (VD: so sánh khóa).
+ */
+export async function fetchPublicCourseData(ids: readonly string[]): Promise<CourseCandidateData[]> {
+  if (ids.length === 0) return [];
+  const rows = await prisma.course.findMany({
+    where: { ...PUBLIC_COURSE_WHERE, course_id: { in: [...ids] } },
+    select: COURSE_RETRIEVAL_SELECT
+  });
+  return rows.map(toCourseData);
+}
+
 async function loadSubjectFacets(): Promise<SubjectFacet[]> {
   const rows = await prisma.course.findMany({
     where: PUBLIC_COURSE_WHERE,
