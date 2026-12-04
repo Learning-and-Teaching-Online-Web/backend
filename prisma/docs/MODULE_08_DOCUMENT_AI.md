@@ -47,7 +47,22 @@ Module **Document & AI** cung cấp hạ tầng quản lý tài liệu học t�
   |     | token_count (Int?)          |        |     | message (String)          |
   |     | embedding (vector(1536)?)   |        |     | model_used (String?)      |
   +-----------------------------------+        |     | tokens_used (Int?)        |
+                                               |     | session_id (UUID?)        |
+                                               |     | metadata (Json?)          |
                                                +-----------------------------------+
+
+  +-----------------------------------+
+  |        catalog_embeddings         |   (Chatbox tư vấn khóa học - không có FK,
+  +-----------------------------------+    tra cứu theo entity_type + entity_key)
+  | PK  | embedding_id (UUID)         |
+  |     | entity_type (enum)          |
+  |     | entity_key (String)         |
+  |     | chunk_index (Int)           |
+  |     | content (String)            |
+  |     | content_hash (String)       |
+  |     | embedding (vector(1536)?)   |
+  |     | embedding_model (String?)   |
+  +-----------------------------------+
 ```
 
 ---
@@ -104,8 +119,42 @@ Module **Document & AI** cung cấp hạ tầng quản lý tài liệu học t�
 | `message` | `String` | Bắt buộc | Nội dung văn bản câu hỏi hoặc câu trả lời AI. |
 | `model_used` | `String?` | Tùy chọn | Mô hình AI thực thi (VD: `gpt-4o`, `gemini-1.5-pro`). |
 | `tokens_used` | `Int?` | Tùy chọn | Tổng số token tiêu tốn để thống kê chi phí API. |
+| `session_id` | `String?` | `@db.Uuid`, Tùy chọn | Mã phiên chat của **Chatbox tư vấn khóa học** để gom các tin nhắn cùng một cuộc hội thoại (null với chat cũ). Có index `idx_ai_conversations_session`. |
+| `metadata` | `Json?` | `@default("{}")` | Ngữ cảnh lượt chat của chatbox tư vấn (VD: `{"intent": "search_course", "confidence": "HIGH", "card_ids": [...], "fallback_used": false}`). |
 | `timestamp` | `DateTime` | `@default(now())`, `@db.Timestamptz` | Thời điểm gửi câu hỏi/trả lời. |
 | `created_at` | `DateTime` | `@default(now())`, `@db.Timestamptz` | Thời điểm tạo bản ghi. |
+
+---
+
+### 3.4. Bảng `catalog_embeddings` (Chỉ mục ngữ nghĩa cho Chatbox AI tư vấn khóa học)
+
+> **Mô tả:** Lưu vector nhúng của danh mục **khóa học, gia sư, chính sách, từ điển** để Chatbox AI tìm kiếm theo **ý nghĩa** (Hybrid RAG), giúp hiểu các câu hỏi mơ hồ như "con mất gốc Toán, sắp thi vào 10".
+>
+> **Nguyên tắc quan trọng:** Bảng này chỉ là **"gợi ý ứng viên"**. Giá, trạng thái, còn chỗ, rating **không lưu ở đây**; mọi ứng viên phải được nạp lại từ bảng gốc với bộ lọc công khai (`published` + gia sư `approved` + user `active`) trước khi trả lời học viên. Tuyệt đối **không** đưa `ai_summary`, `transcript`, `file_url`, SĐT, CCCD, địa chỉ vào cột `content`.
+
+| Thuộc tính (Column) | Kiểu dữ liệu (Type) | Ràng buộc (Constraints) | Ý nghĩa & Mục đích sử dụng |
+| :--- | :--- | :--- | :--- |
+| `embedding_id` | `String` (UUID) | `@id`, `gen_random_uuid()` | Khóa chính UUID của chunk. |
+| `entity_type` | `CatalogEntityType` | Bắt buộc | Loại thực thể: `course`, `tutor`, `policy`, `glossary`. |
+| `entity_key` | `String` | Bắt buộc | UUID (dạng text) của khóa học/gia sư, hoặc slug của policy/glossary. **Không có FK**, bản ghi mồ côi do job đối soát dọn. |
+| `chunk_index` | `Int` | Bắt buộc | Thứ tự đoạn của thực thể (0, 1, 2...). |
+| `content` | `String` | Bắt buộc | Văn bản công khai đã dựng để embed. |
+| `content_hash` | `String` | Bắt buộc | SHA-256 của `content`; không đổi thì không gọi lại Embedding API (tiết kiệm quota). |
+| `embedding` | `Unsupported("vector(1536)")?` | Tùy chọn (pgvector) | Vector 1536 chiều; `null` nếu đang chờ embed. |
+| `embedding_model` | `String?` | Tùy chọn | Model đã dùng (VD: `gemini-embedding-001`) để biết khi nào cần embed lại. |
+| `created_at` / `updated_at` | `DateTime` | `@db.Timestamptz` | Thời điểm tạo / cập nhật gần nhất. |
+
+**Ràng buộc & chỉ mục:**
+* `UNIQUE (entity_type, entity_key, chunk_index)` ➜ phục vụ `INSERT ... ON CONFLICT DO UPDATE` (upsert).
+* Index `idx_catalog_embeddings_type` theo `entity_type`.
+* **Chỉ mục HNSW cho cột `embedding`** (`USING hnsw (embedding vector_cosine_ops)`) **không khai báo được trong Prisma** ➜ tạo bằng script, chạy lại nhiều lần vẫn an toàn:
+  ```bash
+  npx tsx scripts/advisor-vector-index.ts
+  ```
+* Script kiểm tra Embedding API (độ dài vector, chuẩn L2): `npx tsx scripts/check-advisor-embedding.ts`.
+* Biến môi trường (tùy chọn, mặc định 1536): `ADVISOR_EMBED_DIM`; model lấy từ `GEMINI_EMBEDDING_MODEL`.
+
+> **Lưu ý kỹ thuật:** Vector `gemini-embedding-001` khi yêu cầu `outputDimensionality = 1536` **không có độ dài chuẩn bằng 1** (đo thực tế ≈ 0.69), nên cần `normalizeL2` trước khi lưu.
 
 ---
 

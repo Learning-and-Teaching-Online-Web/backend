@@ -964,7 +964,11 @@ model AIConversation {
   model_used  String? // Tên mô hình AI được sử dụng (VD: "gpt-4o", "gemini-1.5-pro")
   tokens_used Int? // Tổng số token tiêu tốn (dùng để đo lường chi phí API)
 
-  // 3. Timestamps
+  // 3. Advisor Chatbot Context (Module Trợ lý AI tư vấn khóa học)
+  session_id String? @db.Uuid // Mã phiên chat của chatbox tư vấn (gom các tin nhắn cùng 1 cuộc hội thoại; null với chat cũ)
+  metadata   Json?   @default("{}") // JSON lưu ngữ cảnh lượt chat (VD: {"intent": "search_course", "confidence": "HIGH", "card_ids": [...], "fallback_used": false})
+
+  // 4. Timestamps
   timestamp  DateTime @default(now()) @db.Timestamptz // Thời điểm phát sinh câu hỏi/câu trả lời
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo bản ghi
 
@@ -973,7 +977,50 @@ model AIConversation {
   course Course? @relation(fields: [course_id], references: [course_id], onDelete: SetNull)
 
   @@index([user_id, timestamp(sort: Desc)], map: "idx_ai_conversations_user")
+  @@index([session_id, timestamp], map: "idx_ai_conversations_session")
   @@map("ai_conversations")
+}
+
+// ================================================================
+// ENUM: CatalogEntityType
+// Mô tả: Loại thực thể được lập chỉ mục ngữ nghĩa cho Chatbox AI tư vấn khóa học.
+// ================================================================
+enum CatalogEntityType {
+  course // Khóa học công khai (online / video / offline)
+  tutor // Hồ sơ gia sư đã duyệt (chỉ thông tin công khai)
+  policy // Chính sách & quy trình (mua khóa, ví, ký quỹ, hoàn tiền...)
+  glossary // Từ điển ngữ cảnh học tập Việt Nam ("mất gốc", "thi vào 10"...)
+}
+
+// ================================================================
+// BẢNG: catalog_embeddings
+// Mô tả: Chỉ mục ngữ nghĩa (vector) của danh mục khóa học / gia sư / chính sách cho Chatbox AI tư vấn (Hybrid RAG).
+// Nguyên tắc: Bảng này chỉ là "gợi ý ứng viên". Giá, trạng thái, còn chỗ, rating KHÔNG lưu ở đây -
+//             mọi ứng viên phải được nạp lại từ DB gốc (bộ lọc công khai) trước khi trả lời học viên.
+// Lưu ý: entity_key là chuỗi (UUID dạng text cho course/tutor, slug cho policy/glossary) nên KHÔNG có FK,
+//        việc dọn bản ghi mồ côi do job đối soát (advisorReindex) đảm nhiệm.
+// Vector index (HNSW) không khai báo được trong Prisma -> tạo bằng scripts/advisor-vector-index.ts.
+// ================================================================
+model CatalogEmbedding {
+  // 1. Primary Key & Entity Reference
+  embedding_id String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid // Khóa chính UUID của chunk
+  entity_type  CatalogEntityType // Loại thực thể được lập chỉ mục
+  entity_key   String // Khóa thực thể: UUID (dạng text) của course/tutor hoặc slug của policy/glossary
+  chunk_index  Int // Thứ tự đoạn (chunk) của thực thể (0, 1, 2...)
+
+  // 2. Content & Vector
+  content         String // Văn bản công khai đã được dựng để embed (KHÔNG chứa giá, trạng thái, SĐT, ai_summary, transcript...)
+  content_hash    String // SHA-256 của content: không đổi thì không cần gọi lại Embedding API
+  embedding       Unsupported("vector(1536)")? // Vector nhúng 1536 chiều (pgvector); null nếu đang chờ embed
+  embedding_model String? // Tên model embedding đã dùng (VD: "gemini-embedding-001") để biết khi nào cần embed lại
+
+  // 3. Timestamps
+  created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo chunk
+  updated_at DateTime @updatedAt @db.Timestamptz // Thời điểm cập nhật gần nhất
+
+  @@unique([entity_type, entity_key, chunk_index], map: "uq_catalog_embeddings_entity_chunk")
+  @@index([entity_type], map: "idx_catalog_embeddings_type")
+  @@map("catalog_embeddings")
 }
 
 // ================================================================
