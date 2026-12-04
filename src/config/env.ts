@@ -32,4 +32,6 @@ export const env = {
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
+    /** Số chiều vector của chỉ mục tư vấn (phải khớp cột vector(1536) trong catalog_embeddings). */
+    advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
 };
