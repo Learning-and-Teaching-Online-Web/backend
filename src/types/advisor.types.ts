@@ -170,3 +170,21 @@ export interface AdvisorChatResponse {
   /** Chế độ hạ cấp của truy hồi (VD: chỉ tìm theo ký tự khi embedding lỗi). */
   degraded?: 'lexical_only';
 }
+
+// ---------------------------------------------------------------------------
+// Chỉ mục ngữ nghĩa (catalog_embeddings) [BE-ADV-03]
+// ---------------------------------------------------------------------------
+
+/** Khớp enum CatalogEntityType trong schema.prisma. */
+export type AdvisorIndexEntityType = 'course' | 'tutor' | 'policy' | 'glossary';
+
+/** Một đoạn văn bản công khai sẵn sàng để embed và lưu vào catalog_embeddings. */
+export interface AdvisorIndexChunk {
+  entity_type: AdvisorIndexEntityType;
+  /** UUID (dạng text) của khóa học/gia sư, hoặc slug của policy/glossary. */
+  entity_key: string;
+  chunk_index: number;
+  content: string;
+  /** SHA-256 của content: không đổi thì không cần embed lại. */
+  content_hash: string;
+}
