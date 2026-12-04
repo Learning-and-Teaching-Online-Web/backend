@@ -5,6 +5,7 @@ import {
 } from '../repositories/course.repository';
 import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
+import { markDirty } from './advisorIndexer.service';
 import { lessonSummaryService } from './lessonSummary.service';
 import {
   DayOfWeek,
@@ -520,6 +521,7 @@ export const courseService = {
       );
     }
 
+    markDirty('course', createdCourse.course_id);
     return await courseRepository.findById(createdCourse.course_id);
   },
 
@@ -601,6 +603,7 @@ export const courseService = {
       );
     }
 
+    markDirty('course', courseId);
     return await courseRepository.findById(courseId);
   },
 
@@ -620,7 +623,9 @@ export const courseService = {
       throw new Error('Bạn không có quyền xóa khóa học này');
     }
 
-    return await courseRepository.delete(courseId);
+    const deletedCourse = await courseRepository.delete(courseId);
+    markDirty('course', courseId);
+    return deletedCourse;
   },
 
   // Add a schedule slot to a course
@@ -820,6 +825,7 @@ export const courseService = {
       });
     }
 
+    markDirty('course', courseId);
     return toPublicLessonView(created);
   },
 
@@ -864,6 +870,7 @@ export const courseService = {
       });
     }
 
+    markDirty('course', courseId);
     return toPublicLessonView(updated);
   },
 
@@ -871,7 +878,9 @@ export const courseService = {
     await this.verifyTutorCourseOwnership(userId, courseId);
     await this.verifyLessonBelongsToCourse(courseId, lessonId);
 
-    return await courseRepository.deleteLesson(lessonId);
+    const deletedLesson = await courseRepository.deleteLesson(lessonId);
+    markDirty('course', courseId);
+    return deletedLesson;
   },
 
   /**

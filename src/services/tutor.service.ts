@@ -1,4 +1,5 @@
 import { tutorRepository } from '../repositories/tutor.repository';
+import { markTutorDirty } from './advisorIndexer.service';
 import { bookingService } from './booking.service';
 
 export const tutorService = {
@@ -73,7 +74,10 @@ export const tutorService = {
 
   // Update tutor profile
   async updateMyProfile(userId: string, data: any) {
-    return await tutorRepository.updateMyProfile(userId, data);
+    const updatedProfile = await tutorRepository.updateMyProfile(userId, data);
+    const tutorIdForIndex = updatedProfile && typeof updatedProfile === 'object' && 'tutor_id' in updatedProfile ? String(updatedProfile.tutor_id) : null;
+    markTutorDirty(tutorIdForIndex, { includeCourses: true });
+    return updatedProfile;
   },
 
   // Add new certificate

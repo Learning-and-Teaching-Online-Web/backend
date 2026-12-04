@@ -32,3 +32,30 @@ describe('env.advisorEmbedDim', () => {
     expect(invalid.env.advisorEmbedDim).toBe(1536);
   });
 });
+
+describe('env.advisorReindexIntervalMinutes', () => {
+  const originalValue = process.env.ADVISOR_REINDEX_INTERVAL_MINUTES;
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    if (originalValue === undefined) {
+      delete process.env.ADVISOR_REINDEX_INTERVAL_MINUTES;
+    } else {
+      process.env.ADVISOR_REINDEX_INTERVAL_MINUTES = originalValue;
+    }
+  });
+
+  it('mặc định 30 phút; 0 là hợp lệ (tắt job); giá trị rác/âm quay về 30', async () => {
+    delete process.env.ADVISOR_REINDEX_INTERVAL_MINUTES;
+    expect((await import('../env')).env.advisorReindexIntervalMinutes).toBe(30);
+
+    for (const [raw, expected] of [['0', 0], ['10', 10], ['abc', 30], ['-5', 30], ['', 30]] as const) {
+      vi.resetModules();
+      process.env.ADVISOR_REINDEX_INTERVAL_MINUTES = raw;
+      expect((await import('../env')).env.advisorReindexIntervalMinutes).toBe(expected);
+    }
+  });
+});
