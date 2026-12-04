@@ -27,6 +27,10 @@ export interface GenerateQuizPromptParams {
 
 export interface AiGenerationOptions {
   model?: string;
+  fallbackModels?: string[];
+  maxRetriesPerModel?: number;
+  retryDelayMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
   systemInstruction?: string;
   temperature?: number;
 }

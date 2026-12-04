@@ -4,6 +4,7 @@ import {
   Type,
   type File as GeminiFile,
   type GenerateContentConfig,
+  type GenerateContentResponse,
   type PartListUnion,
   type Schema
 } from '@google/genai';
@@ -13,6 +14,16 @@ import type {
   GeneratedQuizPayload,
   GenerateQuizPromptParams
 } from '../types/ai.types';
+
+/** Danh sách model dự phòng theo thứ tự ưu tiên nếu model chính bị 503 / 404 / trả rỗng. */
+export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite'
+];
+
+const DEFAULT_RETRY_DELAY_MS =
+  process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST) ? 0 : 1500;
 
 let cachedClient: GoogleGenAI | null = null;
 let cachedApiKey = '';
@@ -209,30 +220,219 @@ export function parseQuizAiResponse(rawText: string): GeneratedQuizPayload {
   return parsed as GeneratedQuizPayload;
 }
 
+/**
+ * Xây dựng danh sách model duy nhất (model chính trước, fallback sau).
+ */
+export function buildCandidateModels(
+  primaryModel?: string,
+  customFallbacks?: string[]
+): string[] {
+  const candidates = [
+    primaryModel || env.geminiModel,
+    ...(customFallbacks ?? DEFAULT_GEMINI_FALLBACK_MODELS)
+  ];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+
+  for (const model of candidates) {
+    const trimmed = typeof model === 'string' ? model.trim() : '';
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+
+  return unique;
+}
+
+interface ParsedGeminiError {
+  code?: number;
+  message?: string;
+  status?: string;
+}
+
+function parseGeminiApiError(rawMessage: string): ParsedGeminiError | null {
+  const start = rawMessage.indexOf('{');
+  const end = rawMessage.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+
+  try {
+    const parsed = JSON.parse(rawMessage.slice(start, end + 1)) as {
+      error?: ParsedGeminiError;
+    };
+    return parsed?.error && typeof parsed.error === 'object' ? parsed.error : null;
+  } catch {
+    return null;
+  }
+}
+
+type ErrorRetryKind = 'not_found' | 'transient' | 'fatal';
+
+function classifyGeminiError(error: unknown): ErrorRetryKind {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const parsed = parseGeminiApiError(rawMessage);
+  const code = parsed?.code;
+  const status = (parsed?.status || '').toUpperCase();
+  const upper = rawMessage.toUpperCase();
+
+  if (code === 404 || status === 'NOT_FOUND' || upper.includes('NOT_FOUND')) {
+    return 'not_found';
+  }
+
+  if (
+    code === 400 ||
+    code === 401 ||
+    code === 403 ||
+    status === 'INVALID_ARGUMENT' ||
+    status === 'PERMISSION_DENIED' ||
+    status === 'UNAUTHENTICATED'
+  ) {
+    return 'fatal';
+  }
+
+  if (
+    code === 503 ||
+    code === 429 ||
+    code === 500 ||
+    status === 'UNAVAILABLE' ||
+    status === 'RESOURCE_EXHAUSTED' ||
+    upper.includes('503') ||
+    upper.includes('429') ||
+    upper.includes('HIGH DEMAND') ||
+    upper.includes('KHÔNG TRẢ VỀ')
+  ) {
+    return 'transient';
+  }
+
+  return 'transient';
+}
+
+/**
+ * Chuyển đổi lỗi thô (JSON) từ Gemini SDK sang thông báo tiếng Việt rõ ràng cho UI.
+ */
+export function formatGeminiErrorMessage(error: unknown): string {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const parsed = parseGeminiApiError(rawMessage);
+  const code = parsed?.code;
+  const status = (parsed?.status || '').toUpperCase();
+  const innerMessage = parsed?.message?.trim() || rawMessage;
+  const upper = rawMessage.toUpperCase();
+
+  if (code === 503 || status === 'UNAVAILABLE' || upper.includes('HIGH DEMAND')) {
+    return 'Hệ thống AI Google đang quá tải tạm thời (503 UNAVAILABLE). Vui lòng bấm Tạo lại tóm tắt sau ít phút.';
+  }
+
+  if (code === 429 || status === 'RESOURCE_EXHAUSTED' || upper.includes('429')) {
+    return `Hệ thống AI đang vượt giới hạn lượt gọi/phút (${innerMessage}). Vui lòng đợi 1 phút rồi thử lại.`;
+  }
+
+  if (code === 404 || status === 'NOT_FOUND') {
+    return `Model AI không khả dụng với API key hiện tại (404 NOT_FOUND): ${innerMessage}`;
+  }
+
+  return innerMessage || 'Gọi Gemini AI thất bại.';
+}
+
+function buildEmptyResponseDiagnostic(
+  response: GenerateContentResponse,
+  expectJson: boolean
+): string {
+  const base = expectJson
+    ? 'Gemini không trả về dữ liệu JSON.'
+    : 'Gemini không trả về nội dung phản hồi.';
+  const details: string[] = [];
+
+  const finishReason = response.candidates?.[0]?.finishReason;
+  if (finishReason && finishReason !== 'STOP') {
+    details.push(`finishReason: ${String(finishReason)}`);
+  }
+
+  const blockReason = response.promptFeedback?.blockReason;
+  if (blockReason) {
+    details.push(`blockReason: ${String(blockReason)}`);
+  }
+
+  return details.length > 0 ? `${base} (${details.join(', ')})` : base;
+}
+
+async function executeGenerateContentWithFallback(params: {
+  contents: PartListUnion;
+  config: GenerateContentConfig;
+  options?: AiGenerationOptions;
+  expectJson: boolean;
+}): Promise<{ rawText: string; modelUsed: string }> {
+  const client = getGeminiClient();
+  const candidateModels = buildCandidateModels(params.options?.model, params.options?.fallbackModels);
+  const maxRounds = Math.max(1, params.options?.maxRetriesPerModel ?? 2);
+  const retryDelayMs = params.options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const sleep =
+    params.options?.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  let modelsToTry = [...candidateModels];
+  let lastError: unknown = null;
+
+  for (let round = 0; round < maxRounds; round += 1) {
+    if (round > 0 && retryDelayMs > 0) {
+      await sleep(retryDelayMs * round);
+    }
+
+    const nextRoundModels: string[] = [];
+
+    for (const model of modelsToTry) {
+      try {
+        const response = await client.models.generateContent({
+          model,
+          contents: params.contents,
+          config: params.config
+        });
+
+        const rawText = response.text?.trim() || '';
+        if (rawText) {
+          return { rawText, modelUsed: model };
+        }
+
+        const diagnostic = buildEmptyResponseDiagnostic(response, params.expectJson);
+        lastError = new Error(diagnostic);
+        nextRoundModels.push(model);
+      } catch (error: unknown) {
+        lastError = error;
+        const kind = classifyGeminiError(error);
+        if (kind === 'fatal') {
+          throw new Error(formatGeminiErrorMessage(error));
+        }
+        if (kind === 'transient') {
+          nextRoundModels.push(model);
+        }
+      }
+    }
+
+    if (nextRoundModels.length === 0) {
+      break;
+    }
+    modelsToTry = nextRoundModels;
+  }
+
+  throw new Error(formatGeminiErrorMessage(lastError));
+}
+
 export const aiService = {
   parseQuizAiResponse,
 
   /**
-   * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn.
+   * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn (tự retry & fallback model).
    */
   async generateText(prompt: string, options?: AiGenerationOptions): Promise<string> {
     if (!prompt || !prompt.trim()) {
       throw new Error('Prompt gửi tới Gemini không được để trống.');
     }
 
-    const client = getGeminiClient();
-    const response = await client.models.generateContent({
-      model: options?.model || env.geminiModel,
+    const { rawText } = await executeGenerateContentWithFallback({
       contents: prompt,
-      config: buildConfig(options)
+      config: buildConfig(options),
+      options,
+      expectJson: false
     });
 
-    const text = response.text?.trim() || '';
-    if (!text) {
-      throw new Error('Gemini không trả về nội dung phản hồi.');
-    }
-
-    return text;
+    return rawText;
   },
 
   /**
@@ -242,31 +442,26 @@ export const aiService = {
     contents: PartListUnion,
     responseSchema: Schema,
     options?: AiGenerationOptions
-  ): Promise<{ rawText: string; data: T }> {
+  ): Promise<{ rawText: string; data: T; modelUsed: string }> {
     const isEmptyString = typeof contents === 'string' && !contents.trim();
     const isEmptyArray = Array.isArray(contents) && contents.length === 0;
     if (!contents || isEmptyString || isEmptyArray) {
       throw new Error('Nội dung gửi tới Gemini không được để trống.');
     }
 
-    const client = getGeminiClient();
-    const response = await client.models.generateContent({
-      model: options?.model || env.geminiModel,
+    const { rawText, modelUsed } = await executeGenerateContentWithFallback({
       contents,
       config: buildConfig(options, {
         responseMimeType: 'application/json',
         responseSchema
-      })
+      }),
+      options,
+      expectJson: true
     });
-
-    const rawText = response.text?.trim() || '';
-    if (!rawText) {
-      throw new Error('Gemini không trả về dữ liệu JSON.');
-    }
 
     const cleaned = stripJsonMarkdownFence(rawText);
     const data = JSON.parse(cleaned) as T;
-    return { rawText, data };
+    return { rawText, data, modelUsed };
   },
 
   /**
@@ -365,9 +560,7 @@ export const aiService = {
       '- Có explanation giải thích ngắn gọn, dễ hiểu vì sao đáp án đúng là chính xác.'
     ].join('\n') + (lessonContext ? `\n${lessonContext}` : '');
 
-    const client = getGeminiClient();
-    const response = await client.models.generateContent({
-      model: env.geminiModel,
+    const { rawText } = await executeGenerateContentWithFallback({
       contents: prompt,
       config: buildConfig(
         {
@@ -379,13 +572,9 @@ export const aiService = {
           responseMimeType: 'application/json',
           responseSchema: QUIZ_RESPONSE_SCHEMA
         }
-      )
+      ),
+      expectJson: true
     });
-
-    const rawText = response.text?.trim() || '';
-    if (!rawText) {
-      throw new Error('Gemini không trả về dữ liệu đề thi.');
-    }
 
     return rawText;
   }
