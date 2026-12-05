@@ -1,5 +1,9 @@
 node_modules/
 .env
+.env.prod
+playwright/.env.test
+playwright/report/
+test-results/
 luồng chính Lớp Ofline.txt
 
 # Bản sao lưu dữ liệu thật (có thể chứa thông tin cá nhân)

@@ -96,6 +96,10 @@ export const courseController = {
       }
 
       const result = await courseService.addSchedule(userId, courseId, req.body);
+      if (Array.isArray(result)) {
+        res.status(200).json({ success: true, message: 'Tạo lịch học thành công', data: result });
+        return;
+      }
       res.status(201).json({ success: true, message: 'Thêm lịch dạy thành công', data: result });
     } catch (error: any) {
       console.error('Error in addSchedule controller:', error);

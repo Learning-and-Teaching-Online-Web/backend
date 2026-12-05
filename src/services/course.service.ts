@@ -699,6 +699,39 @@ export const courseService = {
       throw new Error('Bạn không có quyền quản lý lịch học cho khóa học này');
     }
 
+    if (
+      scheduleData.start_time === undefined &&
+      scheduleData.end_time === undefined &&
+      (scheduleData.schedules !== undefined ||
+        scheduleData.start_date !== undefined ||
+        scheduleData.total_sessions !== undefined)
+    ) {
+      const generated = generateSessions({
+        course_id: courseId,
+        start_date: scheduleData.start_date,
+        schedules: scheduleData.schedules,
+        total_sessions: scheduleData.total_sessions,
+        duration_minutes: scheduleData.duration_minutes ?? course.duration_minutes ?? 60,
+        schedule_time: scheduleData.schedule_time,
+        max_students: scheduleData.max_students ?? course.max_students ?? 1,
+      });
+
+      const schedulesPayload = generated.map((s) => ({
+        course_id: courseId,
+        session_number: s.session_number,
+        title: `Buổi ${s.session_number}`,
+        room_id: `room_${courseId}_s${s.session_number}`,
+        start_time: s.start_time,
+        end_time: s.end_time,
+        max_slot: s.max_slot,
+        booked_count: 0,
+        status: 'upcoming',
+      }));
+
+      await courseRepository.createManySchedules(schedulesPayload);
+      return generated;
+    }
+
     const { start_time, end_time, is_recurring, day_of_week, recurrence_end, max_slot } = scheduleData;
 
     // Time validation
