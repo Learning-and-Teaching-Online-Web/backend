@@ -319,6 +319,7 @@ model StudentProfile {
   class_requests      ClassRequest[]
   offline_classes     OfflineClass[]
   session_attendances SessionAttendance[]
+  lesson_progress     LessonProgress[]
 
   @@map("student_profiles")
 }
@@ -518,11 +519,34 @@ model CourseLesson {
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo bài học
   updated_at DateTime @default(now()) @db.Timestamptz // Thời điểm cập nhật bài học gần nhất
 
-  course  Course @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
-  quizzes Quiz[]
+  course           Course           @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
+  quizzes          Quiz[]
+  lesson_progress  LessonProgress[]
 
   @@index([course_id, order_index], map: "idx_lessons_course_order")
   @@map("course_lessons")
+}
+
+// ================================================================
+// BẢNG: lesson_progress
+// Mô tả: Lưu trạng thái hoàn thành từng bài giảng video của học viên (Option 1: đánh dấu hoàn thành).
+// ================================================================
+model LessonProgress {
+  progress_id  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  student_id   String    @db.Uuid
+  lesson_id    String    @db.Uuid
+  is_completed Boolean   @default(true)
+  completed_at DateTime? @default(now()) @db.Timestamptz
+  created_at   DateTime  @default(now()) @db.Timestamptz
+  updated_at   DateTime  @default(now()) @db.Timestamptz
+
+  student StudentProfile @relation(fields: [student_id], references: [student_id], onDelete: Cascade)
+  lesson  CourseLesson   @relation(fields: [lesson_id], references: [lesson_id], onDelete: Cascade)
+
+  @@unique([student_id, lesson_id], map: "uq_lesson_progress_student_lesson")
+  @@index([student_id], map: "idx_lesson_progress_student")
+  @@index([lesson_id], map: "idx_lesson_progress_lesson")
+  @@map("lesson_progress")
 }
 
 // ================================================================

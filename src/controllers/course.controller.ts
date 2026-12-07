@@ -295,6 +295,53 @@ export const courseController = {
     }
   },
 
+  async getProgress(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const courseId = req.params.id as string;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const result = await courseService.getCourseLessonProgress(userId, courseId);
+      res.status(200).json({ success: true, data: result });
+    } catch (error: unknown) {
+      console.error('Error in getProgress controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  async updateLessonProgress(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      const courseId = req.params.id as string;
+      const lessonId = req.params.lessonId as string;
+
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const isCompleted =
+        req.body && typeof req.body.is_completed === 'boolean' ? req.body.is_completed : true;
+      const result = await courseService.updateLessonProgress(
+        userId,
+        userRole,
+        courseId,
+        lessonId,
+        isCompleted
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (error: unknown) {
+      console.error('Error in updateLessonProgress controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
   // Get list of courses with filtering (public view)
   async list(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {

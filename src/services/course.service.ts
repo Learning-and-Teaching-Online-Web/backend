@@ -991,6 +991,54 @@ export const courseService = {
     };
   },
 
+  async getCourseLessonProgress(userId: string, courseId: string) {
+    const course = await courseRepository.findById(courseId);
+    if (!course) {
+      throw new CourseServiceError(404, 'Không tìm thấy khóa học này');
+    }
+
+    const lessons = Array.isArray(course.lessons) ? course.lessons : [];
+    const student = await courseRepository.findStudentProfileByUserId(userId);
+    if (!student) {
+      return computeVideoCourseProgressSummary(lessons, new Set());
+    }
+
+    const completedIds = await courseRepository.getCompletedLessonIdsForCourse(
+      student.student_id,
+      courseId
+    );
+    return computeVideoCourseProgressSummary(lessons, new Set(completedIds));
+  },
+
+  async updateLessonProgress(
+    userId: string,
+    userRole: string | undefined,
+    courseId: string,
+    lessonId: string,
+    isCompleted: boolean
+  ) {
+    await this.verifyCourseAccessForUser(userId, userRole, courseId);
+    await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    const student = await courseRepository.findStudentProfileByUserId(userId);
+    if (!student) {
+      throw new CourseServiceError(403, 'Chỉ tài khoản học viên mới có thể lưu tiến độ bài học');
+    }
+
+    await courseRepository.upsertLessonProgress(student.student_id, lessonId, isCompleted);
+
+    const lessons = await courseRepository.getLessonsByCourseId(courseId);
+    const completedIds = await courseRepository.getCompletedLessonIdsForCourse(
+      student.student_id,
+      courseId
+    );
+    return {
+      lesson_id: lessonId,
+      is_completed: isCompleted,
+      ...computeVideoCourseProgressSummary(lessons, new Set(completedIds))
+    };
+  },
+
   // List all courses with filtering
   async listCourses(query: any) {
     const filters = {
@@ -1078,6 +1126,31 @@ export const courseService = {
  * @param studentId ID của học sinh (tùy chọn)
  * @returns Tỷ lệ phần trăm tiến độ hoàn thành (0 - 100)
  */
+export function computeVideoCourseProgressSummary(
+  lessons: ReadonlyArray<{ lesson_id: string }>,
+  completedLessonIds: ReadonlySet<string>
+): {
+  completed_lesson_ids: string[];
+  total_lessons: number;
+  completed_lessons: number;
+  progress: number;
+} {
+  const completedInCourse = lessons
+    .filter((lesson) => completedLessonIds.has(lesson.lesson_id))
+    .map((lesson) => lesson.lesson_id);
+  const totalLessons = lessons.length;
+  const completedLessons = completedInCourse.length;
+  const progress =
+    totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 10000) / 100 : 0;
+
+  return {
+    completed_lesson_ids: completedInCourse,
+    total_lessons: totalLessons,
+    completed_lessons: completedLessons,
+    progress
+  };
+}
+
 export async function calculateCourseProgress(
   courseId: string,
   studentId?: string

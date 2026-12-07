@@ -3,6 +3,51 @@ import { courseRepository } from '../repositories/course.repository';
 import { userRepository } from '../repositories/user.repository';
 import { prisma } from '../config/prisma';
 
+export function computeEnrolledCourseProgress(
+  b: any,
+  completedLessonIds: ReadonlySet<string>
+): { completed_sessions: number; total_sessions: number; progress: number } {
+  const schedules = Array.isArray(b.course?.schedules) ? b.course.schedules : [];
+  const lessons = Array.isArray(b.course?.lessons) ? b.course.lessons : [];
+  const isActiveBooking = b.status === 'confirmed' || b.status === 'completed';
+  const courseType = b.course?.type || 'online';
+
+  if (courseType === 'video' || courseType === 'offline') {
+    const totalSessions = lessons.length;
+    const completedSessions = lessons.filter((l: any) => completedLessonIds.has(l.lesson_id)).length;
+    const progress = totalSessions > 0
+      ? Math.round((completedSessions / totalSessions) * 10000) / 100
+      : 0;
+    return {
+      completed_sessions: completedSessions,
+      total_sessions: totalSessions,
+      progress
+    };
+  }
+
+  const totalSessions = schedules.length || Number(b.course?.total_sessions) || 0;
+  let completedSessions = 0;
+  let progress = 0;
+
+  if (courseType === 'online' && schedules.length > 0) {
+    completedSessions = isActiveBooking
+      ? schedules.filter((s: any) => s.status === 'completed').length
+      : 0;
+    progress = totalSessions > 0
+      ? Math.round((completedSessions / totalSessions) * 10000) / 100
+      : 0;
+  } else if (b.status === 'completed') {
+    completedSessions = totalSessions;
+    progress = totalSessions > 0 ? 100 : 0;
+  }
+
+  return {
+    completed_sessions: completedSessions,
+    total_sessions: totalSessions,
+    progress
+  };
+}
+
 export const bookingService = {
   // Create a new booking (Supports Online & Offline courses)
   async createBooking(userId: string, courseId: string, scheduleId?: string, notes?: string) {
@@ -150,37 +195,16 @@ export const bookingService = {
       return [];
     }
 
-    const bookings = await bookingRepository.findByStudentId(student.student_id);
+    const [bookings, completedLessonIds] = await Promise.all([
+      bookingRepository.findByStudentId(student.student_id),
+      bookingRepository.findCompletedLessonIdsByStudentId(student.student_id)
+    ]);
+    const completedSet = new Set(completedLessonIds);
 
-    return bookings.map((b: any) => {
-      const schedules = Array.isArray(b.course?.schedules) ? b.course.schedules : [];
-      const isActiveBooking = b.status === 'confirmed' || b.status === 'completed';
-      const courseType = b.course?.type || 'online';
-
-      let totalSessions = schedules.length || Number(b.course?.total_sessions) || 0;
-      let completedSessions = 0;
-      let progress = 0;
-
-      if (courseType === 'online' && schedules.length > 0) {
-        totalSessions = schedules.length;
-        completedSessions = isActiveBooking
-          ? schedules.filter((s: any) => s.status === 'completed').length
-          : 0;
-        progress = totalSessions > 0
-          ? Math.round((completedSessions / totalSessions) * 10000) / 100
-          : 0;
-      } else if (b.status === 'completed') {
-        completedSessions = totalSessions;
-        progress = totalSessions > 0 ? 100 : 0;
-      }
-
-      return {
-        ...b,
-        completed_sessions: completedSessions,
-        total_sessions: totalSessions,
-        progress
-      };
-    });
+    return bookings.map((b: any) => ({
+      ...b,
+      ...computeEnrolledCourseProgress(b, completedSet)
+    }));
   },
 
   // Get student wallet balance and transaction logs

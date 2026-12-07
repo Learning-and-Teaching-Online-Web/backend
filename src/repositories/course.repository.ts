@@ -343,6 +343,48 @@ export const courseRepository = {
     });
   },
 
+  async findStudentProfileByUserId(userId: string) {
+    return await prisma.studentProfile.findUnique({
+      where: { user_id: userId },
+      select: { student_id: true }
+    });
+  },
+
+  async getCompletedLessonIdsForCourse(studentId: string, courseId: string): Promise<string[]> {
+    const rows = await prisma.lessonProgress.findMany({
+      where: {
+        student_id: studentId,
+        is_completed: true,
+        lesson: { course_id: courseId }
+      },
+      select: { lesson_id: true }
+    });
+    return rows.map((row) => row.lesson_id);
+  },
+
+  async upsertLessonProgress(studentId: string, lessonId: string, isCompleted: boolean) {
+    const now = new Date();
+    return await prisma.lessonProgress.upsert({
+      where: {
+        student_id_lesson_id: {
+          student_id: studentId,
+          lesson_id: lessonId
+        }
+      },
+      create: {
+        student_id: studentId,
+        lesson_id: lessonId,
+        is_completed: isCompleted,
+        completed_at: isCompleted ? now : null
+      },
+      update: {
+        is_completed: isCompleted,
+        completed_at: isCompleted ? now : null,
+        updated_at: now
+      }
+    });
+  },
+
   async hasStudentCourseAccess(userId: string, courseId: string): Promise<boolean> {
     const student = await prisma.studentProfile.findUnique({
       where: { user_id: userId },

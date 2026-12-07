@@ -54,6 +54,12 @@ courseRoutes.patch(
   requireApprovedTutor,
   courseController.updateLessonSummary
 );
+courseRoutes.get('/:id/progress', verifyAuth, courseController.getProgress);
+courseRoutes.post(
+  '/:id/lessons/:lessonId/progress',
+  verifyAuth,
+  courseController.updateLessonProgress
+);
 
 courseRoutes.get('/:id', courseController.detail);
 
