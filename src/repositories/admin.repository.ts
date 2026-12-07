@@ -471,13 +471,30 @@ export const adminRepository = {
   },
 
   // 5. Payments & Payouts History
-  async getTransactions(filters: { page: number; limit: number }) {
+  async getTransactions(filters: { search?: string; page: number; limit: number }) {
     const page = filters.page || 1;
     const limit = filters.limit || 10;
     const skip = (page - 1) * limit;
 
+    const whereClause: any = {};
+    const search = filters.search?.trim();
+    if (search) {
+      const pattern = `%${search}%`;
+      const matchedRows = await prisma.$queryRaw<Array<{ transaction_id: string }>>`
+        SELECT transaction_id::text
+        FROM transactions
+        WHERE transaction_id::text ILIKE ${pattern}
+           OR COALESCE(zalopay_order_id, '') ILIKE ${pattern}
+           OR COALESCE(zalopay_trans_id, '') ILIKE ${pattern}
+      `;
+      whereClause.transaction_id = {
+        in: matchedRows.map((r) => r.transaction_id)
+      };
+    }
+
     const [transactions, total] = await Promise.all([
       prisma.transaction.findMany({
+        where: whereClause,
         include: {
           user: {
             select: {
@@ -501,7 +518,7 @@ export const adminRepository = {
         skip,
         take: limit
       }),
-      prisma.transaction.count()
+      prisma.transaction.count({ where: whereClause })
     ]);
 
     const mappedTransactions = transactions.map((t: any) => {
