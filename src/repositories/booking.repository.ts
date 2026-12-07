@@ -35,6 +35,17 @@ export const bookingRepository = {
       include: {
         course: {
           include: {
+            subject_relation: {
+              select: {
+                name: true
+              }
+            },
+            lessons: {
+              select: {
+                lesson_id: true
+              },
+              orderBy: { order_index: 'asc' }
+            },
             schedules: {
               orderBy: [
                 { session_number: 'asc' },
@@ -63,6 +74,17 @@ export const bookingRepository = {
       }
       return b;
     });
+  },
+
+  async findCompletedLessonIdsByStudentId(studentId: string): Promise<string[]> {
+    const rows = await prisma.lessonProgress.findMany({
+      where: {
+        student_id: studentId,
+        is_completed: true
+      },
+      select: { lesson_id: true }
+    });
+    return rows.map((r) => r.lesson_id);
   },
 
   // Check if student already enrolled in a specific course
