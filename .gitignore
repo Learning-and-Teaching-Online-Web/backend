@@ -1,3 +1,6 @@
 node_modules/
 .env
 luồng chính Lớp Ofline.txt
+
+# Bản sao lưu dữ liệu thật (có thể chứa thông tin cá nhân)
+backups/
