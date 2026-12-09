@@ -708,19 +708,51 @@ export const attendanceService = {
     }
 
     const presentStudentIds: string[] = [];
+    const absentStudentIds: string[] = [];
 
     for (const student of enrolledStudents) {
       const existing = attendanceByStudent.get(student.student_id);
-      if (!existing || !isStudentCurrentlyInRoom(existing, now)) {
+      const isInRoom = Boolean(existing && isStudentCurrentlyInRoom(existing, now));
+
+      if (isInRoom && existing) {
+        presentStudentIds.push(student.student_id);
+        const updated = await attendanceRepository.update(existing.attendance_id, {
+          status: 'present',
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, updated);
         continue;
       }
 
-      presentStudentIds.push(student.student_id);
-      const updated = await attendanceRepository.update(existing.attendance_id, {
-        status: 'present',
-        marked_by_tutor_id: tutor.tutor_id
-      });
-      attendanceByStudent.set(student.student_id, updated);
+      // Giữ nguyên trạng thái Có phép (excused) nếu gia sư đã duyệt trước đó
+      if (existing?.status === 'excused') {
+        continue;
+      }
+
+      absentStudentIds.push(student.student_id);
+
+      if (existing) {
+        const updated = await attendanceRepository.update(existing.attendance_id, {
+          status: 'absent',
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, updated);
+      } else {
+        const created = await attendanceRepository.create({
+          schedule_id: schedule.schedule_id,
+          student_id: student.student_id,
+          status: 'absent',
+          first_joined_at: null,
+          last_left_at: null,
+          last_seen_at: null,
+          total_duration_seconds: 0,
+          join_count: 0,
+          access_logs: [] as unknown as Prisma.InputJsonValue,
+          is_manual_override: false,
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, created);
+      }
     }
 
     const students = enrolledStudents.map((student) =>
@@ -736,7 +768,9 @@ export const attendanceService = {
       schedule_id: schedule.schedule_id,
       checked_at: now,
       present_student_ids: presentStudentIds,
+      absent_student_ids: absentStudentIds,
       present_count: presentStudentIds.length,
+      absent_count: absentStudentIds.length,
       total_enrolled: enrolledStudents.length,
       overview: {
         schedule_id: schedule.schedule_id,

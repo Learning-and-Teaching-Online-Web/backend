@@ -538,15 +538,18 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
   // =========================================================================
   // [BE-ATT-03] Điểm danh trực tiếp trong phòng học (Option A3)
   // =========================================================================
-  it('Gia sư bấm điểm danh trực tiếp trong phòng ➜ chỉ chốt present cho học viên đang online (heartbeat <= 90s) và giữ nguyên access_logs', async () => {
+  it('Gia sư bấm điểm danh trực tiếp trong phòng ➜ online thành present, đã out/chưa vào thành absent, giữ excused & access_logs', async () => {
     const now = new Date('2026-12-01T02:25:00.000Z');
     const freshJoin = new Date('2026-12-01T02:20:00.000Z'); // vào trễ 20 phút -> ban đầu late
     const freshHeartbeat = new Date('2026-12-01T02:24:30.000Z'); // cách now 30s -> đang trong phòng
     const staleJoin = new Date('2026-12-01T02:00:00.000Z');
-    const staleHeartbeat = new Date('2026-12-01T02:20:00.000Z'); // cách now 5 phút -> đã mất kết nối
+    const staleHeartbeat = new Date('2026-12-01T02:20:00.000Z'); // cách now 5 phút -> đã mất kết nối / out
 
     const s1InRoomLogs = [
       { joined_at: freshJoin.toISOString(), left_at: null, duration_seconds: 270 }
+    ];
+    const s2OutLogs = [
+      { joined_at: staleJoin.toISOString(), left_at: null, duration_seconds: 1200 }
     ];
     const s1Row = makeAttendanceRow(STUDENT_1.student_id, {
       status: 'late',
@@ -562,7 +565,7 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
       last_seen_at: staleHeartbeat,
       total_duration_seconds: 1200,
       join_count: 1,
-      access_logs: [{ joined_at: staleJoin.toISOString(), left_at: null, duration_seconds: 1200 }]
+      access_logs: s2OutLogs
     });
 
     expect(isStudentCurrentlyInRoom(s1Row, now)).toBe(true);
@@ -570,11 +573,26 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
     expect(isStudentCurrentlyInRoom(undefined, now)).toBe(false);
 
     vi.mocked(attendanceRepository.findAllBySchedule).mockResolvedValue([s1Row, s2StaleRow]);
-    vi.mocked(attendanceRepository.update).mockImplementation(async (_id, data) => ({
-      ...s1Row,
-      status: data.status ?? s1Row.status,
-      marked_by_tutor_id: data.marked_by_tutor_id ?? s1Row.marked_by_tutor_id
-    }));
+    vi.mocked(attendanceRepository.update).mockImplementation(async (id, data) => {
+      const base = id === s1Row.attendance_id ? s1Row : s2StaleRow;
+      return {
+        ...base,
+        status: data.status ?? base.status,
+        marked_by_tutor_id: data.marked_by_tutor_id ?? base.marked_by_tutor_id
+      };
+    });
+    vi.mocked(attendanceRepository.create).mockImplementation(async (data) =>
+      makeAttendanceRow(data.student_id, {
+        status: data.status,
+        first_joined_at: data.first_joined_at ?? null,
+        last_left_at: data.last_left_at ?? null,
+        last_seen_at: data.last_seen_at ?? null,
+        total_duration_seconds: data.total_duration_seconds,
+        join_count: data.join_count,
+        access_logs: data.access_logs as SessionAttendance['access_logs'],
+        marked_by_tutor_id: data.marked_by_tutor_id ?? null
+      })
+    );
 
     const result = await attendanceService.recordTutorRollCall(
       SCHEDULE_ID,
@@ -584,19 +602,58 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
     );
 
     expect(result.present_count).toBe(1);
+    expect(result.absent_count).toBe(2);
     expect(result.present_student_ids).toEqual([STUDENT_1.student_id]);
+    expect(result.absent_student_ids).toEqual([STUDENT_2.student_id, STUDENT_3.student_id]);
     expect(result.total_enrolled).toBe(3);
-    expect(attendanceRepository.update).toHaveBeenCalledTimes(1);
+
+    // HV1 đang trong phòng -> present, giữ nguyên access_logs
     expect(attendanceRepository.update).toHaveBeenCalledWith(s1Row.attendance_id, {
       status: 'present',
       marked_by_tutor_id: TUTOR_ID
     });
-    // HV1 vừa đổi thành present & giữ nguyên log gốc; HV2 stale nên is_currently_in_room = false; HV3 chưa vào nên không tạo record sớm
+    // HV2 từng vào rồi out -> hạ từ present xuống absent, giữ nguyên access_logs gốc
+    expect(attendanceRepository.update).toHaveBeenCalledWith(s2StaleRow.attendance_id, {
+      status: 'absent',
+      marked_by_tutor_id: TUTOR_ID
+    });
+    // HV3 chưa từng vào -> tạo bản ghi absent
+    expect(attendanceRepository.create).toHaveBeenCalledTimes(1);
+
     expect(result.overview.students[0].status).toBe('present');
     expect(result.overview.students[0].access_logs).toEqual(s1InRoomLogs);
     expect(result.overview.students[0].is_currently_in_room).toBe(true);
+    expect(result.overview.students[1].status).toBe('absent');
+    expect(result.overview.students[1].access_logs).toEqual(s2OutLogs);
     expect(result.overview.students[1].is_currently_in_room).toBe(false);
     expect(result.overview.students[2].status).toBe('absent');
+  });
+
+  it('recordTutorRollCall giữ nguyên trạng thái excused (Có phép) khi học viên không ở trong phòng', async () => {
+    const now = new Date('2026-12-01T02:25:00.000Z');
+    const excusedRow = makeAttendanceRow(STUDENT_1.student_id, {
+      status: 'excused',
+      first_joined_at: null,
+      last_seen_at: null,
+      join_count: 0,
+      access_logs: [],
+      is_manual_override: true
+    });
+
+    vi.mocked(attendanceRepository.findEnrolledStudentsForCourse).mockResolvedValueOnce([STUDENT_1]);
+    vi.mocked(attendanceRepository.findAllBySchedule).mockResolvedValueOnce([excusedRow]);
+
+    const result = await attendanceService.recordTutorRollCall(
+      SCHEDULE_ID,
+      TUTOR_USER_ID,
+      'tutor',
+      now
+    );
+
+    expect(result.present_count).toBe(0);
+    expect(result.absent_count).toBe(0);
+    expect(result.overview.students[0].status).toBe('excused');
+    expect(attendanceRepository.update).not.toHaveBeenCalled();
     expect(attendanceRepository.create).not.toHaveBeenCalled();
   });
 

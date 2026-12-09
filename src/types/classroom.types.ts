@@ -83,7 +83,9 @@ export interface RollCallAttendanceResult {
   schedule_id: string;
   checked_at: Date;
   present_student_ids: string[];
+  absent_student_ids: string[];
   present_count: number;
+  absent_count: number;
   total_enrolled: number;
   overview: SessionAttendanceOverview;
 }
