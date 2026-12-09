@@ -8,6 +8,7 @@ import type {
   AttendanceAccessLogItem,
   AttendanceTrackingResult,
   OverrideAttendanceInput,
+  RollCallAttendanceResult,
   SessionAttendanceOverview,
   StudentAttendanceDetailItem
 } from '../types/classroom.types';
@@ -21,6 +22,8 @@ export const VALID_ATTENDANCE_STATUSES: readonly AttendanceStatus[] = [
 
 export const LATE_GRACE_MINUTES = 15;
 const LATE_GRACE_MS = LATE_GRACE_MINUTES * 60 * 1000;
+export const ACTIVE_PRESENCE_WINDOW_SECONDS = 90;
+const ACTIVE_PRESENCE_WINDOW_MS = ACTIVE_PRESENCE_WINDOW_SECONDS * 1000;
 
 export class AttendanceError extends Error {
   public readonly statusCode: number;
@@ -97,10 +100,31 @@ function mapToTrackingResult(
   };
 }
 
+/**
+ * Xác định học viên có đang thực sự ở trong phòng học trực tuyến tại mốc `now` hay không
+ * dựa trên phiên chưa đóng (`left_at === null`) và heartbeat gần nhất trong cửa sổ 90 giây.
+ */
+export function isStudentCurrentlyInRoom(
+  record: SessionAttendance | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!record) return false;
+  const logs = parseAccessLogs(record.access_logs);
+  const hasOpenSession = logs.some((item) => item.left_at === null);
+  if (!hasOpenSession) return false;
+
+  const lastActivity = record.last_seen_at ?? record.first_joined_at;
+  if (!lastActivity) return false;
+
+  const elapsedMs = now.getTime() - lastActivity.getTime();
+  return elapsedMs <= ACTIVE_PRESENCE_WINDOW_MS;
+}
+
 function mapToStudentDetailItem(
   scheduleId: string,
   student: EnrolledStudentInfo,
-  record: SessionAttendance | undefined
+  record: SessionAttendance | undefined,
+  now: Date = new Date()
 ): StudentAttendanceDetailItem {
   if (!record) {
     return {
@@ -118,7 +142,8 @@ function mapToStudentDetailItem(
       access_logs: [],
       is_manual_override: false,
       marked_by_tutor_id: null,
-      note: null
+      note: null,
+      is_currently_in_room: false
     };
   }
 
@@ -138,7 +163,8 @@ function mapToStudentDetailItem(
     access_logs: logs,
     is_manual_override: record.is_manual_override,
     marked_by_tutor_id: record.marked_by_tutor_id,
-    note: record.note
+    note: record.note,
+    is_currently_in_room: isStudentCurrentlyInRoom(record, now)
   };
 }
 
@@ -182,6 +208,27 @@ async function validateStudentSessionContext(
   }
 
   return { schedule, student };
+}
+
+async function verifyTutorScheduleOwnership(
+  scheduleId: string,
+  userId: string,
+  actionDeniedMessage: string
+) {
+  const schedule = await attendanceRepository.findScheduleWithCourseDetails(scheduleId.trim());
+  if (!schedule) {
+    throw new AttendanceError('Không tìm thấy lịch học này', 404);
+  }
+
+  const tutor = await attendanceRepository.findTutorProfileByUserId(userId);
+  if (!tutor) {
+    throw new AttendanceError('Hồ sơ gia sư không tồn tại', 403);
+  }
+  if (schedule.course.tutor_id !== tutor.tutor_id) {
+    throw new AttendanceError(actionDeniedMessage, 403);
+  }
+
+  return { schedule, tutor };
 }
 
 export const attendanceService = {
@@ -554,23 +601,11 @@ export const attendanceService = {
       );
     }
 
-    const schedule = await attendanceRepository.findScheduleWithCourseDetails(
-      input.scheduleId.trim()
+    const { schedule, tutor } = await verifyTutorScheduleOwnership(
+      input.scheduleId,
+      input.tutorUserId,
+      'Bạn không có quyền chỉnh sửa điểm danh buổi học này (không phải gia sư của khóa học)'
     );
-    if (!schedule) {
-      throw new AttendanceError('Không tìm thấy lịch học này', 404);
-    }
-
-    const tutor = await attendanceRepository.findTutorProfileByUserId(input.tutorUserId);
-    if (!tutor) {
-      throw new AttendanceError('Hồ sơ gia sư không tồn tại', 403);
-    }
-    if (schedule.course.tutor_id !== tutor.tutor_id) {
-      throw new AttendanceError(
-        'Bạn không có quyền chỉnh sửa điểm danh buổi học này (không phải gia sư của khóa học)',
-        403
-      );
-    }
 
     const trimmedStudentId = input.studentId.trim();
     const enrolledStudents = await attendanceRepository.findEnrolledStudentsForCourse(
@@ -626,5 +661,128 @@ export const attendanceService = {
     };
 
     return mapToStudentDetailItem(schedule.schedule_id, studentInfo, saved);
+  },
+
+  /**
+   * [BE-ATT-03] Gia sư điểm danh trực tiếp ngay trong phòng học tại thời điểm bất kỳ:
+   * Ghi nhận trạng thái 'present' cho các học viên đang thực sự ở trong phòng (heartbeat còn tươi),
+   * giữ nguyên các học viên chưa vào để cuối buổi chốt tự động nếu vẫn vắng, và không làm mất log vào/ra.
+   */
+  async recordTutorRollCall(
+    scheduleId: string,
+    tutorUserId: string,
+    tutorRole: string,
+    now: Date = new Date()
+  ): Promise<RollCallAttendanceResult> {
+    if (!scheduleId || scheduleId.trim() === '') {
+      throw new AttendanceError('Mã buổi học (scheduleId) là bắt buộc', 400);
+    }
+    if (!tutorUserId) {
+      throw new AttendanceError('Thông tin xác thực người dùng không hợp lệ', 401);
+    }
+    if (tutorRole !== 'tutor') {
+      throw new AttendanceError('Chỉ gia sư mới có quyền điểm danh trong phòng học', 403);
+    }
+
+    const { schedule, tutor } = await verifyTutorScheduleOwnership(
+      scheduleId,
+      tutorUserId,
+      'Bạn không có quyền điểm danh buổi học này (không phải gia sư của khóa học)'
+    );
+
+    if (schedule.status === 'cancelled' || schedule.status === 'completed') {
+      throw new AttendanceError(
+        'Buổi học đã kết thúc hoặc bị hủy, không thể điểm danh trực tiếp',
+        400
+      );
+    }
+
+    const [enrolledStudents, existingAttendances] = await Promise.all([
+      attendanceRepository.findEnrolledStudentsForCourse(schedule.course_id),
+      attendanceRepository.findAllBySchedule(schedule.schedule_id)
+    ]);
+
+    const attendanceByStudent = new Map<string, SessionAttendance>();
+    for (const record of existingAttendances) {
+      attendanceByStudent.set(record.student_id, record);
+    }
+
+    const presentStudentIds: string[] = [];
+    const absentStudentIds: string[] = [];
+
+    for (const student of enrolledStudents) {
+      const existing = attendanceByStudent.get(student.student_id);
+      const isInRoom = Boolean(existing && isStudentCurrentlyInRoom(existing, now));
+
+      if (isInRoom && existing) {
+        presentStudentIds.push(student.student_id);
+        const updated = await attendanceRepository.update(existing.attendance_id, {
+          status: 'present',
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, updated);
+        continue;
+      }
+
+      // Giữ nguyên trạng thái Có phép (excused) nếu gia sư đã duyệt trước đó
+      if (existing?.status === 'excused') {
+        continue;
+      }
+
+      absentStudentIds.push(student.student_id);
+
+      if (existing) {
+        const updated = await attendanceRepository.update(existing.attendance_id, {
+          status: 'absent',
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, updated);
+      } else {
+        const created = await attendanceRepository.create({
+          schedule_id: schedule.schedule_id,
+          student_id: student.student_id,
+          status: 'absent',
+          first_joined_at: null,
+          last_left_at: null,
+          last_seen_at: null,
+          total_duration_seconds: 0,
+          join_count: 0,
+          access_logs: [] as unknown as Prisma.InputJsonValue,
+          is_manual_override: false,
+          marked_by_tutor_id: tutor.tutor_id
+        });
+        attendanceByStudent.set(student.student_id, created);
+      }
+    }
+
+    const students = enrolledStudents.map((student) =>
+      mapToStudentDetailItem(
+        schedule.schedule_id,
+        student,
+        attendanceByStudent.get(student.student_id),
+        now
+      )
+    );
+
+    return {
+      schedule_id: schedule.schedule_id,
+      checked_at: now,
+      present_student_ids: presentStudentIds,
+      absent_student_ids: absentStudentIds,
+      present_count: presentStudentIds.length,
+      absent_count: absentStudentIds.length,
+      total_enrolled: enrolledStudents.length,
+      overview: {
+        schedule_id: schedule.schedule_id,
+        course_id: schedule.course_id,
+        course_title: schedule.course.title,
+        session_number: schedule.session_number,
+        session_title: schedule.title,
+        session_status: schedule.status,
+        start_time: schedule.start_time,
+        end_time: schedule.end_time,
+        students
+      }
+    };
   }
 };

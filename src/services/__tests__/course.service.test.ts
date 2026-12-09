@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { courseService, generateSessions } from '../course.service';
+import { tutorRepository } from '../../repositories/tutor.repository';
+import { courseRepository } from '../../repositories/course.repository';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('courseService.generateSessions Integration Test', () => {
   it('Khóa học Thứ 2 & Thứ 4 bắt đầu 16/11/2026 sinh đủ 4 buổi chính xác', () => {
@@ -39,6 +45,39 @@ describe('courseService.generateSessions Integration Test', () => {
         total_sessions: 4,
       })
     ).toThrowError();
+  });
+});
+
+describe('courseService.listMyCourses', () => {
+  it('defaults limit to 100 and sets exclude_archived when status filter is omitted', async () => {
+    vi.spyOn(tutorRepository, 'findByUserId').mockResolvedValue({
+      tutor_id: 'tutor-001'
+    } as never);
+    const findAllSpy = vi.spyOn(courseRepository, 'findAll').mockResolvedValue({
+      data: [],
+      count: 0
+    });
+
+    await courseService.listMyCourses('user-001', {});
+
+    expect(findAllSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tutor_id: 'tutor-001',
+        exclude_archived: true,
+        page: 1,
+        limit: 100
+      })
+    );
+
+    await courseService.listMyCourses('user-001', { limit: '500', status: 'archived' });
+    expect(findAllSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tutor_id: 'tutor-001',
+        status: 'archived',
+        exclude_archived: false,
+        limit: 200
+      })
+    );
   });
 });
 
