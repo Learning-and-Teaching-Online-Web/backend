@@ -105,7 +105,11 @@ export const courseRepository = {
     if (filters.min_price) whereClause.price = { ...whereClause.price, gte: parseFloat(filters.min_price) };
     if (filters.max_price) whereClause.price = { ...whereClause.price, lte: parseFloat(filters.max_price) };
     if (filters.tutor_id) whereClause.tutor_id = filters.tutor_id;
-    if (filters.status) whereClause.status = filters.status;
+    if (filters.status) {
+      whereClause.status = filters.status;
+    } else if (filters.exclude_archived) {
+      whereClause.status = { not: 'archived' };
+    }
     if (filters.is_public_api) {
       whereClause.tutor = {
         verified_status: 'approved',

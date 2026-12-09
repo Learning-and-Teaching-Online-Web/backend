@@ -1074,9 +1074,10 @@ export const courseService = {
       max_price: query.max_price ? Number(query.max_price) : undefined,
       tutor_id: tutor.tutor_id,
       status: query.status,
+      exclude_archived: !query.status,
       search: query.search,
       page: Number(query.page) || 1,
-      limit: Number(query.limit) || 10
+      limit: Math.min(Math.max(Number(query.limit) || 100, 1), 200)
     };
 
     const { data, count } = await courseRepository.findAll(filters);
