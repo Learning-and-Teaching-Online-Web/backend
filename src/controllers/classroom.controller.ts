@@ -270,5 +270,37 @@ export const classroomController = {
     } catch (error: unknown) {
       sendAttendanceError(res, error, 'Cập nhật trạng thái điểm danh');
     }
+  },
+
+  /**
+   * [BE-ATT-03] POST /api/classroom/:scheduleId/attendance/roll-call
+   * Gia sư bấm điểm danh trực tiếp trong phòng học cho các học viên đang có mặt tại thời điểm đó.
+   */
+  async rollCallAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id || req.user?.userId || req.user?.user_id;
+      const userRole = req.user?.role || req.user?.user_metadata?.role;
+      const scheduleId = Array.isArray(req.params.scheduleId)
+        ? req.params.scheduleId[0]
+        : (req.params.scheduleId as string);
+
+      if (!userId || !userRole) {
+        res.status(401).json({
+          success: false,
+          error: 'Unauthorized: Bạn cần đăng nhập để thực hiện hành động này'
+        });
+        return;
+      }
+
+      const data = await attendanceService.recordTutorRollCall(scheduleId, userId, userRole);
+
+      res.status(200).json({
+        success: true,
+        message: 'Điểm danh trực tiếp thành công',
+        data
+      });
+    } catch (error: unknown) {
+      sendAttendanceError(res, error, 'Điểm danh trực tiếp');
+    }
   }
 };

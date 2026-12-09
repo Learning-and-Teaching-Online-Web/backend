@@ -64,6 +64,7 @@ export interface StudentAttendanceDetailItem extends Omit<AttendanceTrackingResu
   student_name: string;
   student_avatar: string | null;
   marked_by_tutor_id: string | null;
+  is_currently_in_room?: boolean;
 }
 
 export interface SessionAttendanceOverview {
@@ -76,6 +77,15 @@ export interface SessionAttendanceOverview {
   start_time: Date;
   end_time: Date;
   students: StudentAttendanceDetailItem[];
+}
+
+export interface RollCallAttendanceResult {
+  schedule_id: string;
+  checked_at: Date;
+  present_student_ids: string[];
+  present_count: number;
+  total_enrolled: number;
+  overview: SessionAttendanceOverview;
 }
 
 export interface OverrideAttendanceInput {

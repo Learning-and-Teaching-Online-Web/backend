@@ -17,6 +17,11 @@ classroomRoutes.post('/:scheduleId/attendance/leave', verifyAuth, classroomContr
 
 // [BE-ATT-02] GET & PATCH /api/classroom/:scheduleId/attendance
 classroomRoutes.get('/:scheduleId/attendance', verifyAuth, classroomController.getAttendance);
+classroomRoutes.post(
+  '/:scheduleId/attendance/roll-call',
+  verifyAuth,
+  classroomController.rollCallAttendance
+);
 classroomRoutes.patch(
   '/:scheduleId/attendance/:studentId',
   verifyAuth,
