@@ -13,6 +13,7 @@ import {
   toTutorIndexSource
 } from './advisorIndexDocs';
 import { buildPolicyDocs } from './advisorPolicy';
+import { getPolicySettings } from './systemConfig.service';
 
 /**
  * Indexer cho Chatbox AI tư vấn [BE-ADV-04]: dựng chunk ➜ so hash ➜ chỉ embed phần mới/đổi ➜ upsert ➜ xóa phần thừa.
@@ -153,8 +154,9 @@ export async function indexEntity(type: 'course' | 'tutor', id: string): Promise
 
 /** Đồng bộ chính sách và từ điển; xóa mục không còn trong mã nguồn. Trả về tổng số chunk embed / xóa. */
 export async function indexStaticDocs(): Promise<{ embedded: number; skipped: number; deleted: number }> {
+  const policy = await getPolicySettings();
   const groups: Array<{ type: 'policy' | 'glossary'; chunks: AdvisorIndexChunk[] }> = [
-    { type: 'policy', chunks: buildPolicyDocs() },
+    { type: 'policy', chunks: buildPolicyDocs(policy) },
     { type: 'glossary', chunks: buildGlossaryDocs() }
   ];
   const total = { embedded: 0, skipped: 0, deleted: 0 };

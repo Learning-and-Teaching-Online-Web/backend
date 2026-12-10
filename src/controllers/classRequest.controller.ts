@@ -1,7 +1,14 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/prisma';
 import { GradeLevel } from '@prisma/client';
-import { env } from '../config/env';
+import {
+  computeEscrowPaymentDeadline,
+  computePercentAmount,
+  computeRefundDeadline,
+  getCachedPolicySettings,
+  getEffectiveEscrowDeadlineMinutes,
+  getPolicySettings,
+} from '../services/systemConfig.service';
 
 export function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
@@ -112,7 +119,7 @@ function formatOfflineClassResponse(cls: any, extraSubjectName?: string) {
     sessions_per_week: cls.sessions_per_week || 2,
     study_time: cls.study_time || '',
     desired_price: Number(cls.class_salary || 0),
-    commission_rate: Number(cls.commission_rate || 35),
+    commission_rate: Number(cls.commission_rate ?? getCachedPolicySettings().commissionRatePercent),
     status: cls.status,
     assigned_tutor: cls.tutor ? { full_name: cls.tutor.full_name, phone: cls.tutor.phone } : undefined,
     created_at: cls.created_at || cls.assigned_at,
@@ -124,6 +131,7 @@ function formatOfflineClassResponse(cls: any, extraSubjectName?: string) {
 
 // Helper: Kiểm tra nếu cả 2 khoản escrow (STUDENT_TUITION & TUTOR_PLACEMENT_FEE) đều đã PAID -> Tạo OfflineClass và XÓA ClassRequest
 async function checkAndActivateOfflineClass(classRequestId: string) {
+  const policy = await getPolicySettings();
   return await (prisma as any).$transaction(async (tx: any) => {
     const payments = await tx.offlineClassPayment.findMany({
       where: { class_request_id: classRequestId },
@@ -176,7 +184,7 @@ async function checkAndActivateOfflineClass(classRequestId: string) {
     }
 
     const now = new Date();
-    const refundDeadline = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // assigned_at + 7 days
+    const refundDeadline = computeRefundDeadline(now, policy); // snapshot assigned_at + refundWindowDays
 
     const offlineClass = await tx.offlineClass.create({
       data: {
@@ -196,7 +204,7 @@ async function checkAndActivateOfflineClass(classRequestId: string) {
         sessions_per_week: classRequest.sessions_per_week,
         study_time: classRequest.study_time,
         class_salary: classRequest.class_salary,
-        commission_rate: 35,
+        commission_rate: policy.commissionRatePercent,
         status: 'ACTIVE',
         assigned_at: now,
         refund_deadline: refundDeadline,
@@ -1160,8 +1168,11 @@ export const classRequestController = {
         return res.status(400).json({ message: 'Lớp học này chưa có tài khoản Học viên liên kết để tạo nghĩa vụ nộp học phí escrow.' });
       }
 
+      const policy = await getPolicySettings();
       const salary = Number(classRequest.class_salary || 0);
-      const commissionAmount = salary * 0.35;
+      const commissionAmount = computePercentAmount(salary, policy.commissionRatePercent);
+      const paymentDeadline = computeEscrowPaymentDeadline(new Date(), policy);
+      const effectiveHours = Math.round(getEffectiveEscrowDeadlineMinutes(policy) / 60);
 
       let existingApp = await (prisma as any).classApplication.findFirst({
         where: { class_request_id: classRequest.request_id, tutor_id: tutorProfile.tutor_id },
@@ -1190,7 +1201,7 @@ export const classRequestController = {
           where: { request_id: classRequest.request_id },
           data: {
             status: 'WAITING_PAYMENT',
-            payment_deadline: new Date(Date.now() + env.escrowPaymentDeadlineMinutes * 60 * 1000),
+            payment_deadline: paymentDeadline,
             selected_tutor_code: tutorProfile.tutor_code,
           },
         }),
@@ -1215,7 +1226,7 @@ export const classRequestController = {
       ]);
 
       return res.json({
-        message: 'Bạn đã đồng ý nhận lớp chỉ định! Hệ thống chuyển sang đếm ngược 48h nộp tiền giữ chỗ (Escrow).',
+        message: `Bạn đã đồng ý nhận lớp chỉ định! Hệ thống chuyển sang đếm ngược ${effectiveHours}h nộp tiền giữ chỗ (Escrow).`,
         data: formatClassRequestResponse(updatedClass),
       });
     } catch (error: any) {
@@ -1300,16 +1311,17 @@ export const classRequestController = {
         return res.status(400).json({ message: 'Lớp học này chưa có tài khoản Học viên liên kết để tạo nghĩa vụ nộp học phí escrow.' });
       }
 
+      const policy = await getPolicySettings();
       const tutorUserId = selectedTutorProfile.user_id;
       const salary = Number(existingClass.class_salary || 0);
-      const commissionAmount = salary * 0.35; // 35% commission rate default
+      const commissionAmount = computePercentAmount(salary, policy.commissionRatePercent);
 
       const [updatedClass] = await (prisma as any).$transaction([
         (prisma as any).classRequest.update({
           where: { request_id: existingClass.request_id },
           data: {
             status: 'WAITING_PAYMENT',
-            payment_deadline: new Date(Date.now() + env.escrowPaymentDeadlineMinutes * 60 * 1000),
+            payment_deadline: computeEscrowPaymentDeadline(new Date(), policy),
             selected_tutor_code: selectedTutorProfile.tutor_code,
           },
         }),
@@ -1391,7 +1403,8 @@ export const classRequestController = {
       });
 
       if (!paymentRecord) {
-        const requiredAmount = Number(classRequest.class_salary || 0) * 0.35;
+        const policy = await getPolicySettings();
+        const requiredAmount = computePercentAmount(Number(classRequest.class_salary || 0), policy.commissionRatePercent);
         paymentRecord = await (prisma as any).offlineClassPayment.create({
           data: {
             class_request_id: classRequest.request_id,
@@ -2083,6 +2096,7 @@ export const classRequestController = {
         }),
       ]);
 
+      const policy = await getPolicySettings();
       const formattedRequests = requests.map((cls: any) => {
         const myApp = cls.applications && cls.applications.length > 0 ? cls.applications[0] : null;
         const selCode = cls.selected_tutor_code ? String(cls.selected_tutor_code).trim().toLowerCase() : '';
@@ -2108,7 +2122,7 @@ export const classRequestController = {
           is_assigned_to_me: isAssigned,
           my_application_status: myApp ? myApp.status : null,
           tutor_payment_status: tutorPaymentStatus,
-          fee_amount: myTutorPayment ? Number(myTutorPayment.required_amount) : Number(cls.class_salary) * 0.35,
+          fee_amount: myTutorPayment ? Number(myTutorPayment.required_amount) : computePercentAmount(Number(cls.class_salary || 0), policy.commissionRatePercent),
           payment_deadline: cls.payment_deadline ? (cls.payment_deadline instanceof Date ? cls.payment_deadline.toISOString() : cls.payment_deadline) : undefined,
           payments: tutorSpecificPayments,
         };

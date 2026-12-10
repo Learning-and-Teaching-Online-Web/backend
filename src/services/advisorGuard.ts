@@ -4,7 +4,8 @@ import {
   PLATFORM_FEE_PERCENT,
   STUDENT_FAULT_PENALTY_PERCENT,
   TUTOR_FAULT_PENALTY_PERCENT,
-  TUTOR_SHARE_PERCENT
+  TUTOR_SHARE_PERCENT,
+  getPolicyPercents
 } from './advisorPolicy';
 
 /**
@@ -137,7 +138,7 @@ export function groundingGuard(reply: string, allowed: AllowedFacts): GuardResul
   const allowedIds = new Set(allowed.ids.map((id) => id.toLowerCase()));
   const allowedUrls = new Set([...allowed.urls, ...ALWAYS_ALLOWED_PATHS].map((url) => normalizePath(url)));
   const allowedAmounts = new Set(allowed.amounts.map((amount) => Math.round(amount)));
-  const allowedPercents = new Set([...POLICY_PERCENTS, ...(allowed.percents ?? [])]);
+  const allowedPercents = new Set([...getPolicyPercents(), ...(allowed.percents ?? [])]);
 
   let text = reply;
 

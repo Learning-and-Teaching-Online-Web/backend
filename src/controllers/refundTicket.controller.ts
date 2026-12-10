@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/prisma';
+import { computePercentAmount, getPolicySettings } from '../services/systemConfig.service';
 
 export const refundTicketController = {
   // 1. Học viên hoặc Gia sư gửi yêu cầu hủy lớp & hoàn tiền (trong 7 ngày kể từ assigned_at)
@@ -60,7 +61,13 @@ export const refundTicketController = {
       const tutorPayment = payments.find((p: any) => p.type === 'TUTOR_PLACEMENT_FEE' && p.status === 'PAID');
 
       const studentTuitionAmount = studentPayment ? Number(studentPayment.paid_amount || studentPayment.required_amount) : Number(offlineClass.class_salary || 0);
-      const tutorFeeAmount = tutorPayment ? Number(tutorPayment.paid_amount || tutorPayment.required_amount) : Number(offlineClass.class_salary || 0) * (Number(offlineClass.commission_rate || 35) / 100);
+      let tutorFeeAmount = tutorPayment ? Number(tutorPayment.paid_amount || tutorPayment.required_amount) : 0;
+      if (!tutorPayment) {
+        const commissionRate = offlineClass.commission_rate !== null && offlineClass.commission_rate !== undefined
+          ? Number(offlineClass.commission_rate)
+          : (await getPolicySettings()).commissionRatePercent;
+        tutorFeeAmount = computePercentAmount(Number(offlineClass.class_salary || 0), commissionRate);
+      }
 
       const ticket = await (prisma as any).refundTicket.create({
         data: {
@@ -211,6 +218,7 @@ export const refundTicketController = {
         });
       }
 
+      const policy = await getPolicySettings();
       const studentTuition = Number(ticket.student_tuition_amount || 0);
       const tutorFee = Number(ticket.tutor_fee_amount || 0);
 
@@ -220,15 +228,15 @@ export const refundTicketController = {
       let tutorRefund = 0;
 
       if (fault_type === 'STUDENT_FAULT') {
-        studentPenalty = studentTuition * 0.10;
-        studentRefund = studentTuition * 0.90;
+        studentPenalty = computePercentAmount(studentTuition, policy.studentFaultPenaltyPercent);
+        studentRefund = studentTuition - studentPenalty;
         tutorPenalty = 0;
-        tutorRefund = tutorFee * 1.00;
+        tutorRefund = tutorFee;
       } else {
-        tutorPenalty = tutorFee * 0.20;
-        tutorRefund = tutorFee * 0.80;
+        tutorPenalty = computePercentAmount(tutorFee, policy.tutorFaultPenaltyPercent);
+        tutorRefund = tutorFee - tutorPenalty;
         studentPenalty = 0;
-        studentRefund = studentTuition * 1.00;
+        studentRefund = studentTuition;
       }
 
       const offlineClass = ticket.offline_class || {};

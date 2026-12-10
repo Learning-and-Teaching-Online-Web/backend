@@ -24,7 +24,7 @@ describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
     mockEnv.escrowPaymentDeadlineHours = 48;
   });
 
-  it('đủ 7 chính sách theo đúng thứ tự, mỗi chính sách 1 chunk với entity_key = id', () => {
+  it('đủ 11 chính sách theo đúng thứ tự, mỗi chính sách 1 chunk với entity_key = id', () => {
     const entries = getAdvisorPolicyEntries();
     expect(entries.map((entry) => entry.id)).toEqual([...ADVISOR_POLICY_IDS]);
     expect(ADVISOR_POLICY_IDS).toEqual([
@@ -34,11 +34,15 @@ describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
       'escrow_48h',
       'refund_7_days',
       'role_restrictions',
-      'free_course'
+      'free_course',
+      'video_moderation',
+      'attendance',
+      'ai_privacy',
+      'copyright_payout'
     ]);
 
     const docs = buildPolicyDocs();
-    expect(docs).toHaveLength(7);
+    expect(docs).toHaveLength(11);
     docs.forEach((chunk, index) => {
       expect(chunk.entity_type).toBe('policy');
       expect(chunk.entity_key).toBe(ADVISOR_POLICY_IDS[index]);

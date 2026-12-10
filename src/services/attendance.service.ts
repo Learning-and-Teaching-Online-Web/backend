@@ -14,6 +14,7 @@ import type {
   StudentCourseAttendanceResult,
   StudentCourseScheduleAttendanceItem
 } from '../types/classroom.types';
+import { getPolicySettings } from './systemConfig.service';
 
 export const VALID_ATTENDANCE_STATUSES: readonly AttendanceStatus[] = [
   'present',
@@ -23,7 +24,6 @@ export const VALID_ATTENDANCE_STATUSES: readonly AttendanceStatus[] = [
 ];
 
 export const LATE_GRACE_MINUTES = 15;
-const LATE_GRACE_MS = LATE_GRACE_MINUTES * 60 * 1000;
 export const ACTIVE_PRESENCE_WINDOW_SECONDS = 90;
 const ACTIVE_PRESENCE_WINDOW_MS = ACTIVE_PRESENCE_WINDOW_SECONDS * 1000;
 
@@ -78,8 +78,13 @@ function sumLogDurations(logs: AttendanceAccessLogItem[]): number {
   return logs.reduce((sum, item) => sum + Math.max(0, Math.floor(item.duration_seconds)), 0);
 }
 
-function determineInitialStatus(scheduleStartTime: Date, joinedAt: Date): AttendanceStatus {
-  return joinedAt.getTime() > scheduleStartTime.getTime() + LATE_GRACE_MS ? 'late' : 'present';
+export function determineInitialStatus(
+  scheduleStartTime: Date,
+  joinedAt: Date,
+  lateGraceMinutes: number = LATE_GRACE_MINUTES
+): AttendanceStatus {
+  const lateGraceMs = lateGraceMinutes * 60 * 1000;
+  return joinedAt.getTime() > scheduleStartTime.getTime() + lateGraceMs ? 'late' : 'present';
 }
 
 function mapToTrackingResult(
@@ -245,13 +250,18 @@ export const attendanceService = {
     now: Date = new Date()
   ): Promise<AttendanceTrackingResult> {
     const { schedule, student } = await validateStudentSessionContext(scheduleId, userId);
+    const policy = await getPolicySettings();
     const existing = await attendanceRepository.findByScheduleAndStudent(
       schedule.schedule_id,
       student.student_id
     );
 
     if (!existing) {
-      const initialStatus = determineInitialStatus(schedule.start_time, now);
+      const initialStatus = determineInitialStatus(
+        schedule.start_time,
+        now,
+        policy.attendanceLateGraceMinutes
+      );
       const initialLogs: AttendanceAccessLogItem[] = [
         {
           joined_at: now.toISOString(),
@@ -300,7 +310,7 @@ export const attendanceService = {
       ? existing.status
       : existing.is_manual_override
         ? existing.status
-        : determineInitialStatus(schedule.start_time, firstJoinedAt);
+        : determineInitialStatus(schedule.start_time, firstJoinedAt, policy.attendanceLateGraceMinutes);
 
     const totalDuration = sumLogDurations(logs);
 

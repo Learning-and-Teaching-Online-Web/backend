@@ -2,6 +2,7 @@ import { bookingRepository } from '../repositories/booking.repository';
 import { courseRepository } from '../repositories/course.repository';
 import { userRepository } from '../repositories/user.repository';
 import { prisma } from '../config/prisma';
+import { computePercentAmount, getPolicySettings } from './systemConfig.service';
 
 export function computeEnrolledCourseProgress(
   b: any,
@@ -343,9 +344,10 @@ export const bookingService = {
       throw new Error('Số dư ví học viên không đủ. Vui lòng nạp thêm tiền.');
     }
 
-    // 4. Calculate fees
-    const platformFee = totalAmount * 0.1;
-    const tutorShare = totalAmount * 0.9;
+    // 4. Calculate fees (from dynamic policy config)
+    const policy = await getPolicySettings();
+    const platformFee = computePercentAmount(totalAmount, policy.platformFeePercent);
+    const tutorShare = totalAmount - platformFee;
 
     // 5. Execute transaction
     const updatedBooking = await prisma.$transaction(async (tx) => {
