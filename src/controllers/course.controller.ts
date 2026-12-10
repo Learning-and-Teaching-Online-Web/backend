@@ -9,6 +9,7 @@ import {
 } from '../services/course.service';
 import type { UpdateLessonSummaryPayload } from '../types/lessonSummary.types';
 import { AttendanceError, attendanceService } from '../services/attendance.service';
+import { sharedLessonQuizService } from '../services/sharedLessonQuiz.service';
 
 function resolveCourseErrorStatus(error: unknown, fallbackStatus = 400): { status: number; message: string } {
   if (error instanceof CourseServiceError || error instanceof AttendanceError) {
@@ -328,6 +329,18 @@ export const courseController = {
       res.status(200).json({ success: true, data: result });
     } catch (error: unknown) {
       console.error('Error in getMyAttendance controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  async getLessonQuizzes(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const courseId = req.params.id as string;
+      const quizzesMap = await sharedLessonQuizService.getCourseLessonQuizzes(courseId);
+      res.status(200).json({ success: true, data: quizzesMap });
+    } catch (error: unknown) {
+      console.error('Error in getLessonQuizzes controller:', error);
       const { status, message } = resolveCourseErrorStatus(error);
       res.status(status).json({ success: false, error: message });
     }

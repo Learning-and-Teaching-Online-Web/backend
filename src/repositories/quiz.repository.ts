@@ -41,6 +41,24 @@ export interface QuizLessonContextRecord {
   transcript: string | null;
 }
 
+export interface QuizLessonWithCourseRecord extends QuizLessonContextRecord {
+  course: {
+    course_id: string;
+    title: string;
+    tutor_id: string;
+  };
+}
+
+export interface SharedLessonQuizSummary {
+  quiz_id: string;
+  lesson_id: string;
+  title: string;
+  passing_score: number | null;
+  question_count: number;
+  generated_by_ai: boolean;
+  created_at: Date;
+}
+
 export interface SavedQuizQuestionWithOptions extends QuizQuestion {
   options: QuizOption[];
 }
@@ -141,6 +159,101 @@ export const quizRepository = {
         transcript: true
       }
     });
+  },
+
+  async findLessonWithCourseForQuiz(lessonId: string): Promise<QuizLessonWithCourseRecord | null> {
+    return await prisma.courseLesson.findUnique({
+      where: { lesson_id: lessonId },
+      select: {
+        lesson_id: true,
+        course_id: true,
+        title: true,
+        description: true,
+        approval_status: true,
+        summary_status: true,
+        ai_summary: true,
+        transcript: true,
+        course: {
+          select: {
+            course_id: true,
+            title: true,
+            tutor_id: true
+          }
+        }
+      }
+    });
+  },
+
+  async findPublishedQuizByLessonId(lessonId: string): Promise<SavedQuizWithQuestions | null> {
+    return await prisma.quiz.findFirst({
+      where: {
+        lesson_id: lessonId,
+        status: 'published'
+      },
+      orderBy: { created_at: 'desc' },
+      include: {
+        questions: {
+          orderBy: { order_index: 'asc' },
+          include: {
+            options: {
+              orderBy: { order_index: 'asc' }
+            }
+          }
+        }
+      }
+    });
+  },
+
+  async findPublishedLessonQuizzesByCourseId(
+    courseId: string
+  ): Promise<SharedLessonQuizSummary[]> {
+    const rows = await prisma.quiz.findMany({
+      where: {
+        course_id: courseId,
+        lesson_id: { not: null },
+        status: 'published'
+      },
+      orderBy: { created_at: 'desc' },
+      select: {
+        quiz_id: true,
+        lesson_id: true,
+        title: true,
+        passing_score: true,
+        generated_by_ai: true,
+        created_at: true,
+        _count: {
+          select: { questions: true }
+        }
+      }
+    });
+
+    const latestByLesson = new Map<string, SharedLessonQuizSummary>();
+    for (const row of rows) {
+      if (!row.lesson_id || latestByLesson.has(row.lesson_id)) continue;
+      latestByLesson.set(row.lesson_id, {
+        quiz_id: row.quiz_id,
+        lesson_id: row.lesson_id,
+        title: row.title,
+        passing_score: row.passing_score,
+        question_count: row._count.questions,
+        generated_by_ai: row.generated_by_ai,
+        created_at: row.created_at
+      });
+    }
+    return Array.from(latestByLesson.values());
+  },
+
+  async archiveQuizzesByLessonId(lessonId: string): Promise<number> {
+    const res = await prisma.quiz.updateMany({
+      where: {
+        lesson_id: lessonId,
+        status: 'published'
+      },
+      data: {
+        status: 'archived'
+      }
+    });
+    return res.count;
   },
 
   async findQuizWithQuestionsById(quizId: string): Promise<SavedQuizWithQuestions | null> {

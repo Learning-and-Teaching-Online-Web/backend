@@ -61,6 +61,7 @@ courseRoutes.post(
   courseController.recordLessonWatchProgress
 );
 courseRoutes.get('/:id/my-attendance', verifyAuth, courseController.getMyAttendance);
+courseRoutes.get('/:id/lesson-quizzes', verifyAuth, courseController.getLessonQuizzes);
 courseRoutes.post(
   '/:id/lessons/:lessonId/progress',
   verifyAuth,
