@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
-import { adminService } from '../services/admin.service';
+import { adminService, PolicyValidationError } from '../services/admin.service';
 
 export const adminController = {
   // 1. Dashboard Statistics
@@ -221,5 +221,40 @@ export const adminController = {
       console.error('Error in updatePayoutStatus:', error);
       res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
     }
-  }
+  },
+
+  // 6. System Policy Configs management
+  async getPolicies(_req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const data = await adminService.getPolicies();
+      res.status(200).json({ success: true, data });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Internal server error';
+      console.error('Error in getPolicies:', error);
+      res.status(500).json({ success: false, error: message });
+    }
+  },
+
+  async updatePolicies(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const data = await adminService.updatePolicies(req.body);
+      res.status(200).json({
+        success: true,
+        message: 'Cập nhật chính sách hệ thống thành công',
+        data,
+      });
+    } catch (error: unknown) {
+      if (error instanceof PolicyValidationError) {
+        res.status(400).json({
+          success: false,
+          error: error.message,
+          details: error.details,
+        });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Không thể cập nhật chính sách hệ thống';
+      console.error('Error in updatePolicies:', error);
+      res.status(500).json({ success: false, error: message });
+    }
+  },
 };

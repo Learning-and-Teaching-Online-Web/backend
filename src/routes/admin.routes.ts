@@ -47,6 +47,10 @@ adminRoutes.put('/class-requests/:id', classRequestController.adminUpdateClassRe
 adminRoutes.get('/refund-tickets', refundTicketController.getTickets);
 adminRoutes.patch('/refund-tickets/:ticketId/process', refundTicketController.adminProcessTicket);
 
+// 8. System Policies management
+adminRoutes.get('/policies', adminController.getPolicies);
+adminRoutes.put('/policies', adminController.updatePolicies);
+
 export default adminRoutes;
 
 

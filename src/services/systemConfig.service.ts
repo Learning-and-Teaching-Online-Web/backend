@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { env } from '../config/env';
 import { prisma } from '../config/prisma';
 
@@ -109,7 +110,27 @@ const POLICY_FIELD_META: Record<PolicyField, PolicyFieldMeta> = {
   },
 };
 
-const POLICY_FIELDS = Object.keys(POLICY_FIELD_META) as PolicyField[];
+export interface PolicyConstraintMeta {
+  kind: 'number' | 'boolean';
+  min?: number;
+  max?: number;
+  label: string;
+}
+
+export const POLICY_FIELDS = Object.keys(POLICY_FIELD_META) as PolicyField[];
+export const POLICY_FIELD_LIMITS: Readonly<Record<PolicyField, PolicyConstraintMeta>> =
+  Object.fromEntries(
+    POLICY_FIELDS.map((field) => {
+      const meta = POLICY_FIELD_META[field];
+      return [
+        field,
+        meta.kind === 'number'
+          ? { kind: 'number', min: meta.min, max: meta.max, label: meta.label }
+          : { kind: 'boolean', label: meta.label },
+      ];
+    }),
+  ) as Record<PolicyField, PolicyConstraintMeta>;
+
 const ALL_POLICY_KEYS = POLICY_FIELDS.map((field) => POLICY_FIELD_META[field].key);
 const KEY_TO_FIELD = new Map<string, PolicyField>(
   POLICY_FIELDS.map((field) => [POLICY_FIELD_META[field].key, field]),
@@ -131,11 +152,19 @@ export const POLICY_CACHE_TTL_MS = 60_000;
 export interface SystemConfigRow {
   config_key: string;
   config_value: string | null;
+  updated_at?: Date | string | null;
+}
+
+export interface PolicyMeta {
+  settings: PolicySettings;
+  updated_at: Date | null;
+  version: string;
 }
 
 let cachedPolicy: PolicySettings | null = null;
+let cachedUpdatedAt: Date | null = null;
 let cachedAtMs = 0;
-let inflightFetch: Promise<PolicySettings> | null = null;
+let inflightFetch: Promise<PolicyMeta> | null = null;
 
 export function getPolicyFieldMeta(): Readonly<Record<PolicyField, PolicyFieldMeta>> {
   return POLICY_FIELD_META;
@@ -207,7 +236,28 @@ export function parsePolicyRows(
 
 export function invalidatePolicyCache(): void {
   cachedPolicy = null;
+  cachedUpdatedAt = null;
   cachedAtMs = 0;
+}
+
+export function computePolicyVersion(settings: PolicySettings): string {
+  const ordered: Record<string, number | boolean> = {};
+  for (const field of [...POLICY_FIELDS].sort()) {
+    ordered[field] = settings[field];
+  }
+  return crypto.createHash('sha1').update(JSON.stringify(ordered)).digest('hex').slice(0, 8);
+}
+
+function resolveMaxUpdatedAt(rows: ReadonlyArray<SystemConfigRow>): Date | null {
+  let maxMs = 0;
+  for (const row of rows) {
+    if (!KEY_TO_FIELD.has(row.config_key) || !row.updated_at) continue;
+    const ms = row.updated_at instanceof Date ? row.updated_at.getTime() : new Date(row.updated_at).getTime();
+    if (Number.isFinite(ms) && ms > maxMs) {
+      maxMs = ms;
+    }
+  }
+  return maxMs > 0 ? new Date(maxMs) : null;
 }
 
 export function getCachedPolicySettings(): PolicySettings {
@@ -217,35 +267,55 @@ export function getCachedPolicySettings(): PolicySettings {
   return getDefaultPolicySettings();
 }
 
-export async function getPolicySettings(): Promise<PolicySettings> {
+export async function getPolicyMeta(): Promise<PolicyMeta> {
   const now = Date.now();
   if (cachedPolicy && now - cachedAtMs < POLICY_CACHE_TTL_MS) {
-    return { ...cachedPolicy };
+    return {
+      settings: { ...cachedPolicy },
+      updated_at: cachedUpdatedAt,
+      version: computePolicyVersion(cachedPolicy),
+    };
   }
 
   if (inflightFetch) {
     return inflightFetch;
   }
 
-  inflightFetch = (async () => {
+  inflightFetch = (async (): Promise<PolicyMeta> => {
     try {
       const rows = await prisma.systemConfig.findMany({
         where: { config_key: { in: ALL_POLICY_KEYS } },
-        select: { config_key: true, config_value: true },
+        select: { config_key: true, config_value: true, updated_at: true },
       });
       const parsed = parsePolicyRows(rows, getDefaultPolicySettings());
+      const updatedAt = resolveMaxUpdatedAt(rows);
       cachedPolicy = parsed;
+      cachedUpdatedAt = updatedAt;
       cachedAtMs = Date.now();
-      return { ...parsed };
+      return {
+        settings: { ...parsed },
+        updated_at: updatedAt,
+        version: computePolicyVersion(parsed),
+      };
     } catch (error) {
       console.warn('[systemConfig] Lỗi đọc system_configs, dùng cache/mặc định:', error);
-      return getCachedPolicySettings();
+      const fallback = getCachedPolicySettings();
+      return {
+        settings: fallback,
+        updated_at: cachedUpdatedAt,
+        version: computePolicyVersion(fallback),
+      };
     } finally {
       inflightFetch = null;
     }
   })();
 
   return inflightFetch;
+}
+
+export async function getPolicySettings(): Promise<PolicySettings> {
+  const meta = await getPolicyMeta();
+  return meta.settings;
 }
 
 export async function updatePolicySettings(
@@ -343,4 +413,39 @@ export function computeEscrowPaymentDeadline(
 ): Date {
   const minutes = getEffectiveEscrowDeadlineMinutes(policy);
   return new Date(from.getTime() + minutes * 60 * 1000);
+}
+
+export interface SnakePolicySettings {
+  platform_fee_percent: number;
+  commission_rate_percent: number;
+  escrow_payment_deadline_hours: number;
+  refund_window_days: number;
+  student_fault_penalty_percent: number;
+  tutor_fault_penalty_percent: number;
+  attendance_late_grace_minutes: number;
+  allow_online_video_refund: boolean;
+}
+
+export const SNAKE_TO_POLICY_FIELD: Readonly<Record<keyof SnakePolicySettings, PolicyField>> = {
+  platform_fee_percent: 'platformFeePercent',
+  commission_rate_percent: 'commissionRatePercent',
+  escrow_payment_deadline_hours: 'escrowPaymentDeadlineHours',
+  refund_window_days: 'refundWindowDays',
+  student_fault_penalty_percent: 'studentFaultPenaltyPercent',
+  tutor_fault_penalty_percent: 'tutorFaultPenaltyPercent',
+  attendance_late_grace_minutes: 'attendanceLateGraceMinutes',
+  allow_online_video_refund: 'allowOnlineVideoRefund',
+};
+
+export function toSnakePolicySettings(settings: PolicySettings): SnakePolicySettings {
+  return {
+    platform_fee_percent: settings.platformFeePercent,
+    commission_rate_percent: settings.commissionRatePercent,
+    escrow_payment_deadline_hours: settings.escrowPaymentDeadlineHours,
+    refund_window_days: settings.refundWindowDays,
+    student_fault_penalty_percent: settings.studentFaultPenaltyPercent,
+    tutor_fault_penalty_percent: settings.tutorFaultPenaltyPercent,
+    attendance_late_grace_minutes: settings.attendanceLateGraceMinutes,
+    allow_online_video_refund: settings.allowOnlineVideoRefund,
+  };
 }

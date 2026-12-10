@@ -180,6 +180,34 @@ export async function indexStaticDocs(): Promise<{ embedded: number; skipped: nu
   return total;
 }
 
+let staticReindexRunning = false;
+let staticReindexPending = false;
+
+/**
+ * Kích hoạt re-index chính sách & từ điển ở chế độ nền (không chặn HTTP response).
+ * Nếu có nhiều lần gọi liên tiếp khi đang chạy, gộp lại thành tối đa 1 lượt chạy nối tiếp.
+ */
+export function scheduleStaticDocsReindex(): void {
+  if (staticReindexRunning) {
+    staticReindexPending = true;
+    return;
+  }
+
+  staticReindexRunning = true;
+  void (async () => {
+    try {
+      do {
+        staticReindexPending = false;
+        await indexStaticDocs();
+      } while (staticReindexPending);
+    } catch (error) {
+      console.error('[advisorIndexer] scheduleStaticDocsReindex failed:', error);
+    } finally {
+      staticReindexRunning = false;
+    }
+  })();
+}
+
 // ---------------------------------------------------------------------------
 // Hàng đợi markDirty (gộp trùng + debounce, chạy nền)
 // ---------------------------------------------------------------------------
