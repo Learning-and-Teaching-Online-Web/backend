@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { courseController } from '../controllers/course.controller';
 import { courseCommentController } from '../controllers/courseComment.controller';
 import { documentController } from '../controllers/document.controller';
-import { verifyAuth, requireRole, requireApprovedTutor } from '../middlewares/auth.middleware';
+import { verifyAuth, optionalAuth, requireRole, requireApprovedTutor } from '../middlewares/auth.middleware';
 import { optionalLessonMediaUpload } from '../middlewares/upload.middleware';
 
 const courseRoutes = Router();
@@ -61,7 +61,7 @@ courseRoutes.post(
   courseController.updateLessonProgress
 );
 
-courseRoutes.get('/:id', courseController.detail);
+courseRoutes.get('/:id', optionalAuth, courseController.detail);
 
 // Tutor protected routes
 courseRoutes.post('/', verifyAuth, requireApprovedTutor, courseController.create);

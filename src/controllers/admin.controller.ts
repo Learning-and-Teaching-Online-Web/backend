@@ -146,6 +146,43 @@ export const adminController = {
     }
   },
 
+  async getVideoLessons(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const result = await adminService.getVideoLessons(req.query);
+      res.status(200).json({ success: true, ...result });
+    } catch (error: any) {
+      console.error('Error in getVideoLessons:', error);
+      res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+    }
+  },
+
+  async reviewLesson(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const lessonId = req.params.lessonId as string;
+      const { status, rejection_reason } = req.body || {};
+      const adminId = req.user?.id;
+
+      if (!status) {
+        res.status(400).json({ success: false, error: 'Thiếu trạng thái kiểm duyệt bài giảng' });
+        return;
+      }
+
+      const result = await adminService.reviewLesson(lessonId, status, rejection_reason, adminId);
+      res.status(200).json({
+        success: true,
+        message:
+          status === 'approved'
+            ? 'Đã duyệt bài giảng video thành công!'
+            : 'Đã từ chối bài giảng video và gửi lý do cho gia sư.',
+        data: result.lesson,
+        course_reverted_to_draft: result.course_reverted_to_draft
+      });
+    } catch (error: any) {
+      console.error('Error in reviewLesson:', error);
+      res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
+    }
+  },
+
   // 5. Payment history & Payouts management
   async getTransactions(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {

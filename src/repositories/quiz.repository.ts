@@ -34,6 +34,7 @@ export interface QuizLessonContextRecord {
   course_id: string;
   title: string;
   description: string | null;
+  approval_status?: string;
   summary_status: string;
   ai_summary: Prisma.JsonValue | null;
   transcript: string | null;
@@ -131,6 +132,7 @@ export const quizRepository = {
         course_id: true,
         title: true,
         description: true,
+        approval_status: true,
         summary_status: true,
         ai_summary: true,
         transcript: true

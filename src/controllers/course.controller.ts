@@ -375,7 +375,10 @@ export const courseController = {
   async detail(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const courseId = req.params.id as string;
-      const result = await courseService.getCourseDetail(courseId);
+      const result = await courseService.getCourseDetail(courseId, {
+        userId: typeof req.user?.id === 'string' ? req.user.id : undefined,
+        role: typeof req.user?.role === 'string' ? req.user.role : undefined
+      });
 
       if (!result) {
         res.status(404).json({ success: false, error: 'Không tìm thấy khóa học này' });

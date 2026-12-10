@@ -109,13 +109,27 @@ export interface LessonSummaryDetailResponse {
   summary_updated_at: Date | null;
 }
 
+export type LessonApprovalStatusType = 'pending' | 'approved' | 'rejected';
+
+export interface LessonVisibilityOptions {
+  /** Có bao gồm các bài chưa được Admin duyệt (`pending`/`rejected`) hay không. */
+  includeUnapproved?: boolean;
+  /** Có trả `video_url` thật cho bài đã được duyệt hay không (`false` sẽ che thành `null`). */
+  canViewApprovedVideoUrl?: boolean;
+  /** Có trả `video_url` thật cho bài chưa được duyệt hay không (chỉ Admin & Gia sư chủ khóa). */
+  canViewUnapprovedVideoUrl?: boolean;
+}
+
 export interface PublicCourseLessonView {
   lesson_id: string;
   course_id: string;
   title: string;
   description: string | null;
-  video_url: string;
+  video_url: string | null;
   order_index: number;
+  approval_status: LessonApprovalStatusType;
+  rejection_reason: string | null;
+  reviewed_at: Date | null;
   summary_status: LessonSummaryStatusType;
   has_ai_summary: boolean;
   summary_error: string | null;

@@ -41,6 +41,7 @@ export const bookingRepository = {
               }
             },
             lessons: {
+              where: { approval_status: 'approved' },
               select: {
                 lesson_id: true
               },

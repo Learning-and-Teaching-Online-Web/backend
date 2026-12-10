@@ -1,6 +1,7 @@
 import { adminRepository } from '../repositories/admin.repository';
 import { prisma } from '../config/prisma';
 import { markDirty, markTutorDirty, markUserDirty } from './advisorIndexer.service';
+import { syncVideoCoursePublishEligibility } from './course.service';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
 
 export const adminService = {
@@ -113,9 +114,83 @@ export const adminService = {
     if (!Object.values(CourseStatus).includes(status as CourseStatus)) {
       throw new Error('Trạng thái khóa học không hợp lệ');
     }
+
+    if (status === 'published') {
+      const courseMeta = await prisma.course.findUnique({
+        where: { course_id: courseId },
+        select: { type: true }
+      });
+      if (courseMeta?.type === 'video') {
+        const approvedLessonsCount = await prisma.courseLesson.count({
+          where: { course_id: courseId, approval_status: 'approved' }
+        });
+        if (approvedLessonsCount === 0) {
+          throw new Error(
+            'Khóa học Video chưa có bài giảng nào được duyệt. Vui lòng duyệt ít nhất 1 bài giảng trước khi công khai.'
+          );
+        }
+      }
+    }
+
     const course = await adminRepository.updateCourseStatus(courseId, status as CourseStatus);
     markDirty('course', courseId);
     return course;
+  },
+
+  async getVideoLessons(query: any) {
+    const filters = {
+      approvalStatus: typeof query.approvalStatus === 'string' ? query.approvalStatus : undefined,
+      courseId: typeof query.courseId === 'string' ? query.courseId : undefined,
+      search: typeof query.search === 'string' ? query.search.trim() : undefined,
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 10
+    };
+    const { lessons, total, counts } = await adminRepository.getVideoLessons(filters);
+    return {
+      lessons,
+      total,
+      counts,
+      page: filters.page,
+      limit: filters.limit
+    };
+  },
+
+  async reviewLesson(
+    lessonId: string,
+    status: string,
+    rejectionReason?: string,
+    adminId?: string
+  ) {
+    if (status !== 'approved' && status !== 'rejected') {
+      throw new Error('Trạng thái duyệt bài giảng không hợp lệ (chỉ chấp nhận approved hoặc rejected)');
+    }
+
+    const trimmedReason = typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+    if (status === 'rejected' && !trimmedReason) {
+      throw new Error('Vui lòng nhập lý do từ chối nội dung video.');
+    }
+
+    const existingLesson = await prisma.courseLesson.findUnique({
+      where: { lesson_id: lessonId },
+      select: { lesson_id: true, course_id: true }
+    });
+    if (!existingLesson) {
+      throw new Error('Không tìm thấy bài giảng video cần duyệt');
+    }
+
+    const updated = await adminRepository.reviewLesson(lessonId, {
+      approvalStatus: status as VerificationStatus,
+      rejectionReason: status === 'rejected' ? trimmedReason : null,
+      adminId
+    });
+
+    const eligibility = await syncVideoCoursePublishEligibility(updated.course_id);
+    markDirty('course', updated.course_id);
+
+    return {
+      lesson: updated,
+      course_reverted_to_draft: eligibility.revertedToDraft
+    };
   },
 
   async getTransactions(query: any) {

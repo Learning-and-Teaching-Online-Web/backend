@@ -47,7 +47,11 @@ export const COURSE_INDEX_SELECT = {
       user: { select: { status: true } }
     }
   },
-  lessons: { select: { title: true, order_index: true }, orderBy: { order_index: 'asc' } }
+  lessons: {
+    where: { approval_status: 'approved' },
+    select: { title: true, order_index: true },
+    orderBy: { order_index: 'asc' }
+  }
 } satisfies Prisma.CourseSelect;
 
 export const TUTOR_INDEX_SELECT = {

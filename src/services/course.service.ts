@@ -17,6 +17,7 @@ import {
   type LessonAiSummaryData,
   type LessonSummaryDetailResponse,
   type LessonSummaryTimestamp,
+  type LessonVisibilityOptions,
   type LocalTempMediaFile,
   type TriggerSummarizeResponse,
   type UpdateLessonSummaryPayload
@@ -73,7 +74,44 @@ function dispatchBackgroundLessonSummary(params: {
 }
 
 function toPublicLessonView(lesson: CourseLesson) {
-  return sanitizeCourseLessonsForListing([lesson])[0];
+  return sanitizeCourseLessonsForListing([lesson], {
+    includeUnapproved: true,
+    canViewApprovedVideoUrl: true,
+    canViewUnapprovedVideoUrl: true
+  })[0];
+}
+
+export function filterApprovedLessons<T extends { approval_status?: string | null }>(
+  lessons: ReadonlyArray<T>
+): T[] {
+  return lessons.filter((lesson) => (lesson.approval_status ?? 'approved') === 'approved');
+}
+
+/**
+ * Đảm bảo khóa học Video đang ở trạng thái `published` luôn có ít nhất 1 bài giảng được Admin duyệt.
+ * Nếu không còn bài nào `approved`, tự động đưa khóa học về `draft`.
+ */
+export async function syncVideoCoursePublishEligibility(
+  courseId: string
+): Promise<{ revertedToDraft: boolean }> {
+  const course = await prisma.course.findUnique({
+    where: { course_id: courseId },
+    select: { type: true, status: true }
+  });
+
+  if (course?.type === 'video' && course.status === 'published') {
+    const approvedCount = await courseRepository.countApprovedLessons(courseId);
+    if (approvedCount === 0) {
+      await prisma.course.update({
+        where: { course_id: courseId },
+        data: { status: 'draft', updated_at: new Date() }
+      });
+      markDirty('course', courseId);
+      return { revertedToDraft: true };
+    }
+  }
+
+  return { revertedToDraft: false };
 }
 
 function normalizeManualSummaryPayload(
@@ -484,6 +522,11 @@ export const courseService = {
     if (duration_minutes && Number(duration_minutes) <= 0) {
       throw new Error('Thời lượng buổi học phải lớn hơn 0');
     }
+    if ((type || 'online') === 'video' && courseData.status === 'published') {
+      throw new Error(
+        'Khóa học Video mới cần thêm ít nhất 1 bài giảng được Admin phê duyệt trước khi xuất bản công khai.'
+      );
+    }
 
     const subjectId = await getOrCreateSubjectId(subject);
 
@@ -494,6 +537,7 @@ export const courseService = {
       description,
       price: Number(price),
       type: type || 'online',
+      status: (type || 'online') === 'video' ? 'draft' : courseData.status || undefined,
       start_date: start_date ? new Date(start_date) : null,
       duration_minutes: Number(duration_minutes) || 60,
       max_students: Number(max_students) || 1,
@@ -567,6 +611,16 @@ export const courseService = {
         }
       }
     });
+
+    const effectiveTypePreCheck = updatePayload.type ?? course.type;
+    if (effectiveTypePreCheck === 'video' && updatePayload.status === 'published') {
+      const approvedCount = await courseRepository.countApprovedLessons(courseId);
+      if (approvedCount === 0) {
+        throw new Error(
+          'Khóa học Video phải có ít nhất 1 bài giảng được Admin phê duyệt mới có thể xuất bản công khai.'
+        );
+      }
+    }
 
     const updated = await courseRepository.update(courseId, updatePayload);
 
@@ -789,7 +843,7 @@ export const courseService = {
     lessonData: LessonMutationInput,
     uploadedFile?: UploadedLessonMedia
   ) {
-    await this.verifyTutorCourseOwnership(userId, courseId);
+    const { course } = await this.verifyTutorCourseOwnership(userId, courseId);
 
     const title = typeof lessonData.title === 'string' ? lessonData.title.trim() : '';
     const videoUrl = typeof lessonData.video_url === 'string' ? lessonData.video_url.trim() : '';
@@ -804,6 +858,8 @@ export const courseService = {
         ? Number(lessonData.duration_seconds)
         : undefined;
 
+    const approvalStatus = course.type === 'video' ? 'pending' : 'approved';
+
     const created = await courseRepository.addLesson({
       course_id: courseId,
       title,
@@ -811,6 +867,7 @@ export const courseService = {
         typeof lessonData.description === 'string' ? lessonData.description.trim() : undefined,
       video_url: videoUrl,
       order_index: lessonData.order_index ? Number(lessonData.order_index) : undefined,
+      approval_status: approvalStatus,
       summary_status: shouldAutoSummarize ? 'processing' : 'none',
       summary_error: null
     });
@@ -836,7 +893,7 @@ export const courseService = {
     lessonData: LessonMutationInput,
     uploadedFile?: UploadedLessonMedia
   ) {
-    await this.verifyTutorCourseOwnership(userId, courseId);
+    const { course } = await this.verifyTutorCourseOwnership(userId, courseId);
     const existingLesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
 
     const tempFile = toTempMediaFile(uploadedFile);
@@ -846,19 +903,53 @@ export const courseService = {
         ? Number(lessonData.duration_seconds)
         : undefined;
 
+    const nextVideoUrl =
+      lessonData.video_url !== undefined ? String(lessonData.video_url).trim() : undefined;
+    if (nextVideoUrl !== undefined && !nextVideoUrl) {
+      throw new CourseServiceError(400, 'Đường dẫn video bài học không được để trống');
+    }
+
+    const videoUrlChanged =
+      nextVideoUrl !== undefined && nextVideoUrl !== (existingLesson.video_url || '');
+    const needsReapproval =
+      course.type === 'video' &&
+      (videoUrlChanged || Boolean(tempFile) || existingLesson.approval_status === 'rejected');
+    const shouldResetOldSummary = (videoUrlChanged || Boolean(tempFile)) && !shouldAutoSummarize;
+
     const updated = await courseRepository.updateLesson(lessonId, {
       ...(lessonData.title !== undefined ? { title: String(lessonData.title).trim() } : {}),
       ...(lessonData.description !== undefined
         ? { description: String(lessonData.description).trim() }
         : {}),
-      ...(lessonData.video_url !== undefined
-        ? { video_url: String(lessonData.video_url).trim() }
-        : {}),
+      ...(nextVideoUrl !== undefined ? { video_url: nextVideoUrl } : {}),
       ...(lessonData.order_index !== undefined
         ? { order_index: Number(lessonData.order_index) }
         : {}),
-      ...(shouldAutoSummarize ? { summary_status: 'processing', summary_error: null } : {})
+      ...(needsReapproval
+        ? {
+            approval_status: 'pending',
+            rejection_reason: null,
+            reviewed_by: null,
+            reviewed_at: null
+          }
+        : {}),
+      ...(shouldAutoSummarize
+        ? { summary_status: 'processing', summary_error: null }
+        : shouldResetOldSummary
+          ? {
+              summary_status: 'none',
+              ai_summary: null,
+              transcript: null,
+              summary_error: null,
+              summary_model: null,
+              summary_updated_at: null
+            }
+          : {})
     });
+
+    if (needsReapproval) {
+      await syncVideoCoursePublishEligibility(courseId);
+    }
 
     if (shouldAutoSummarize) {
       dispatchBackgroundLessonSummary({
@@ -879,6 +970,7 @@ export const courseService = {
     await this.verifyLessonBelongsToCourse(courseId, lessonId);
 
     const deletedLesson = await courseRepository.deleteLesson(lessonId);
+    await syncVideoCoursePublishEligibility(courseId);
     markDirty('course', courseId);
     return deletedLesson;
   },
@@ -973,8 +1065,21 @@ export const courseService = {
     courseId: string,
     lessonId: string
   ): Promise<LessonSummaryDetailResponse> {
-    await this.verifyCourseAccessForUser(userId, userRole, courseId);
+    const course = await this.verifyCourseAccessForUser(userId, userRole, courseId);
     const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    let isModeratorOrOwner = userRole === 'admin';
+    if (!isModeratorOrOwner && userRole === 'tutor') {
+      const tutor = await tutorRepository.findByUserId(userId);
+      isModeratorOrOwner = Boolean(tutor && tutor.tutor_id === course.tutor_id);
+    }
+
+    if (!isModeratorOrOwner && lesson.approval_status && lesson.approval_status !== 'approved') {
+      throw new CourseServiceError(
+        403,
+        'Bài giảng video này chưa được Admin phê duyệt hoặc đang chờ cập nhật.'
+      );
+    }
 
     const parsedSummary = (lesson.ai_summary as LessonAiSummaryData | null) ?? null;
     return {
@@ -997,7 +1102,12 @@ export const courseService = {
       throw new CourseServiceError(404, 'Không tìm thấy khóa học này');
     }
 
-    const lessons = Array.isArray(course.lessons) ? course.lessons : [];
+    const rawLessons: Array<{ lesson_id: string; approval_status?: string | null }> = Array.isArray(
+      course.lessons
+    )
+      ? course.lessons
+      : [];
+    const lessons = filterApprovedLessons(rawLessons);
     const student = await courseRepository.findStudentProfileByUserId(userId);
     if (!student) {
       return computeVideoCourseProgressSummary(lessons, new Set());
@@ -1018,7 +1128,14 @@ export const courseService = {
     isCompleted: boolean
   ) {
     await this.verifyCourseAccessForUser(userId, userRole, courseId);
-    await this.verifyLessonBelongsToCourse(courseId, lessonId);
+    const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
+
+    if (lesson.approval_status && lesson.approval_status !== 'approved') {
+      throw new CourseServiceError(
+        403,
+        'Bài giảng video này chưa được Admin phê duyệt nên chưa thể lưu tiến độ.'
+      );
+    }
 
     const student = await courseRepository.findStudentProfileByUserId(userId);
     if (!student) {
@@ -1027,7 +1144,7 @@ export const courseService = {
 
     await courseRepository.upsertLessonProgress(student.student_id, lessonId, isCompleted);
 
-    const lessons = await courseRepository.getLessonsByCourseId(courseId);
+    const lessons = filterApprovedLessons(await courseRepository.getLessonsByCourseId(courseId));
     const completedIds = await courseRepository.getCompletedLessonIdsForCourse(
       student.student_id,
       courseId
@@ -1085,9 +1202,52 @@ export const courseService = {
     return { data, total: count, page: filters.page, limit: filters.limit };
   },
 
-  // Get detailed course by id
-  async getCourseDetail(courseId: string) {
-    return await courseRepository.findById(courseId);
+  // Get detailed course by id (áp dụng ẩn bài chưa duyệt & che video_url theo quyền người xem)
+  async getCourseDetail(
+    courseId: string,
+    viewer?: { userId?: string; role?: string }
+  ) {
+    const course = await courseRepository.findById(courseId);
+    if (!course) return null;
+
+    let isModeratorOrOwner = viewer?.role === 'admin';
+    if (!isModeratorOrOwner && viewer?.userId && viewer?.role === 'tutor') {
+      const tutor = await tutorRepository.findByUserId(viewer.userId);
+      isModeratorOrOwner = Boolean(tutor && tutor.tutor_id === course.tutor_id);
+    }
+
+    let visibilityOptions: LessonVisibilityOptions;
+    if (isModeratorOrOwner) {
+      visibilityOptions = {
+        includeUnapproved: true,
+        canViewApprovedVideoUrl: true,
+        canViewUnapprovedVideoUrl: true
+      };
+    } else {
+      const isFreeCourse = Number(course.price) <= 0;
+      const hasPaidAccess = viewer?.userId
+        ? await courseRepository.hasStudentCourseAccess(viewer.userId, courseId)
+        : false;
+
+      if (isFreeCourse || hasPaidAccess) {
+        visibilityOptions = {
+          includeUnapproved: true,
+          canViewApprovedVideoUrl: true,
+          canViewUnapprovedVideoUrl: false
+        };
+      } else {
+        visibilityOptions = {
+          includeUnapproved: false,
+          canViewApprovedVideoUrl: false,
+          canViewUnapprovedVideoUrl: false
+        };
+      }
+    }
+
+    return {
+      ...course,
+      lessons: sanitizeCourseLessonsForListing(course.lessons, visibilityOptions)
+    };
   },
 
   // Generate teaching sessions
