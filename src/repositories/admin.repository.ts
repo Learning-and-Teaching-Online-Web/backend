@@ -15,6 +15,7 @@ function formatUserWithProfile(user: any) {
     avatar_url: profile?.avatar_url || null,
     date_of_birth: profile?.date_of_birth || null,
     gender: profile?.gender || null,
+    student_code: user.student_profile?.student_code || null,
     cccd: user.admin_profile?.cccd || null,
     position: user.admin_profile?.position || null
   };
@@ -110,6 +111,7 @@ export const adminRepository = {
     if (filters.search) {
       whereClause.OR = [
         { student_profile: { full_name: { contains: filters.search, mode: 'insensitive' } } },
+        { student_profile: { student_code: { contains: filters.search, mode: 'insensitive' } } },
         { tutor_profile: { full_name: { contains: filters.search, mode: 'insensitive' } } },
         { admin_profile: { full_name: { contains: filters.search, mode: 'insensitive' } } },
         { email: { contains: filters.search, mode: 'insensitive' } }

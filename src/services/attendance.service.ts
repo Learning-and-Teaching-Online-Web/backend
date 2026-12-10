@@ -138,6 +138,7 @@ function mapToStudentDetailItem(
       attendance_id: null,
       schedule_id: scheduleId,
       student_id: student.student_id,
+      student_code: student.student_code ?? null,
       student_name: student.full_name,
       student_avatar: student.avatar_url,
       status: 'absent',
@@ -159,6 +160,7 @@ function mapToStudentDetailItem(
     attendance_id: record.attendance_id,
     schedule_id: record.schedule_id,
     student_id: record.student_id,
+    student_code: student.student_code ?? null,
     student_name: student.full_name,
     student_avatar: student.avatar_url,
     status: record.status,
@@ -562,6 +564,7 @@ export const attendanceService = {
       const selfInfo: EnrolledStudentInfo = enrolledSelf ?? {
         student_id: student.student_id,
         user_id: student.user_id,
+        student_code: student.student_code ?? null,
         full_name: student.full_name || 'Học viên',
         avatar_url: student.avatar_url
       };
@@ -668,6 +671,7 @@ export const attendanceService = {
     const studentInfo: EnrolledStudentInfo = enrolledStudent ?? {
       student_id: trimmedStudentId,
       user_id: '',
+      student_code: null,
       full_name: 'Học viên',
       avatar_url: null
     };
