@@ -49,43 +49,63 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Fallback về mặc định (10, 35, 48, 7, 10, 20, 15) khi system_configs rỗng', async () => {
+  it('1. Fallback về mặc định (10, 35, 48, 7, 10, 20, 15, false) và giữ đúng bộ config_key chuẩn của Leader', async () => {
     vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue([]);
+
+    expect(POLICY_CONFIG_KEYS).toEqual({
+      platformFeePercent: 'PLATFORM_FEE_PERCENT',
+      commissionRatePercent: 'PLACEMENT_FEE_PERCENT',
+      escrowPaymentDeadlineHours: 'ESCROW_DEADLINE_HOURS',
+      refundWindowDays: 'REFUND_WINDOW_DAYS',
+      studentFaultPenaltyPercent: 'STUDENT_FAULT_PENALTY_PERCENT',
+      tutorFaultPenaltyPercent: 'TUTOR_FAULT_PENALTY_PERCENT',
+      attendanceLateGraceMinutes: 'ONLINE_LATE_GRACE_MINUTES',
+      allowOnlineVideoRefund: 'ALLOW_ONLINE_VIDEO_REFUND',
+    });
 
     const settings = await getPolicySettings();
     expect(settings).toEqual(DEFAULT_POLICY_SETTINGS);
   });
 
-  it('2. Đọc giá trị từ system_configs và override đúng field tương ứng', async () => {
+  it('2. Đọc giá trị từ system_configs theo đúng config_key Leader và override đúng field tương ứng', async () => {
     vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue([
-      { config_key: POLICY_CONFIG_KEYS.commissionRatePercent, config_value: '30', description: null, updated_at: new Date() },
-      { config_key: POLICY_CONFIG_KEYS.platformFeePercent, config_value: '12', description: null, updated_at: new Date() },
-      { config_key: POLICY_CONFIG_KEYS.attendanceLateGraceMinutes, config_value: '10', description: null, updated_at: new Date() },
+      { config_key: 'PLACEMENT_FEE_PERCENT', config_value: '30', description: null, updated_at: new Date() },
+      { config_key: 'PLATFORM_FEE_PERCENT', config_value: '12', description: null, updated_at: new Date() },
+      { config_key: 'ONLINE_LATE_GRACE_MINUTES', config_value: '10', description: null, updated_at: new Date() },
+      { config_key: 'ESCROW_DEADLINE_HOURS', config_value: '72', description: null, updated_at: new Date() },
+      { config_key: 'ALLOW_ONLINE_VIDEO_REFUND', config_value: 'true', description: null, updated_at: new Date() },
     ]);
 
     const settings = await getPolicySettings();
     expect(settings.commissionRatePercent).toBe(30);
     expect(settings.platformFeePercent).toBe(12);
     expect(settings.attendanceLateGraceMinutes).toBe(10);
-    expect(settings.escrowPaymentDeadlineHours).toBe(48);
+    expect(settings.escrowPaymentDeadlineHours).toBe(72);
+    expect(settings.allowOnlineVideoRefund).toBe(true);
     expect(settings.refundWindowDays).toBe(7);
   });
 
-  it('3. Bỏ qua giá trị rác hoặc ngoài khoảng hợp lệ và fallback về mặc định', async () => {
+  it('3. Bỏ qua giá trị rác hoặc vượt ngưỡng validate chuẩn của Leader và fallback về mặc định', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue([
-      { config_key: POLICY_CONFIG_KEYS.commissionRatePercent, config_value: 'abc', description: null, updated_at: new Date() },
-      { config_key: POLICY_CONFIG_KEYS.platformFeePercent, config_value: '150', description: null, updated_at: new Date() },
-      { config_key: POLICY_CONFIG_KEYS.studentFaultPenaltyPercent, config_value: '-5', description: null, updated_at: new Date() },
-      { config_key: POLICY_CONFIG_KEYS.refundWindowDays, config_value: '14', description: null, updated_at: new Date() },
+      { config_key: 'PLACEMENT_FEE_PERCENT', config_value: '85', description: null, updated_at: new Date() }, // max 80
+      { config_key: 'PLATFORM_FEE_PERCENT', config_value: '55', description: null, updated_at: new Date() }, // max 50
+      { config_key: 'ONLINE_LATE_GRACE_MINUTES', config_value: '70', description: null, updated_at: new Date() }, // max 60
+      { config_key: 'ESCROW_DEADLINE_HOURS', config_value: '200', description: null, updated_at: new Date() }, // max 168
+      { config_key: 'REFUND_WINDOW_DAYS', config_value: '0', description: null, updated_at: new Date() }, // min 1
+      { config_key: 'ALLOW_ONLINE_VIDEO_REFUND', config_value: 'invalid-bool', description: null, updated_at: new Date() },
+      { config_key: 'STUDENT_FAULT_PENALTY_PERCENT', config_value: '15', description: null, updated_at: new Date() },
     ]);
 
     const settings = await getPolicySettings();
     expect(settings.commissionRatePercent).toBe(35);
     expect(settings.platformFeePercent).toBe(10);
-    expect(settings.studentFaultPenaltyPercent).toBe(10);
-    expect(settings.refundWindowDays).toBe(14);
-    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(settings.attendanceLateGraceMinutes).toBe(15);
+    expect(settings.escrowPaymentDeadlineHours).toBe(48);
+    expect(settings.refundWindowDays).toBe(7);
+    expect(settings.allowOnlineVideoRefund).toBe(false);
+    expect(settings.studentFaultPenaltyPercent).toBe(15);
+    expect(warnSpy).toHaveBeenCalledTimes(6);
   });
 
   it('4. Cache có hiệu lực trong TTL 60s và tự động đọc lại DB khi hết hạn', async () => {
@@ -139,21 +159,36 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
       return (fn as (tx: typeof txClient) => Promise<unknown>)(txClient);
     }) as typeof prisma.$transaction);
 
-    await expect(updatePolicySettings({ commissionRatePercent: 120 })).rejects.toThrow(/không hợp lệ/);
+    await expect(updatePolicySettings({ commissionRatePercent: 85 })).rejects.toThrow(/không hợp lệ/);
+    await expect(updatePolicySettings({ platformFeePercent: 60 })).rejects.toThrow(/không hợp lệ/);
     expect(txSpy).not.toHaveBeenCalled();
 
     const updated = await updatePolicySettings({
       commissionRatePercent: 28,
       attendanceLateGraceMinutes: 20,
+      allowOnlineVideoRefund: true,
     });
 
     expect(updated.commissionRatePercent).toBe(28);
     expect(updated.attendanceLateGraceMinutes).toBe(20);
-    expect(upsertMock).toHaveBeenCalledTimes(2);
+    expect(updated.allowOnlineVideoRefund).toBe(true);
+    expect(upsertMock).toHaveBeenCalledTimes(3);
     expect(upsertMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { config_key: POLICY_CONFIG_KEYS.commissionRatePercent },
+        where: { config_key: 'PLACEMENT_FEE_PERCENT' },
         update: expect.objectContaining({ config_value: '28' }),
+      }),
+    );
+    expect(upsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { config_key: 'ONLINE_LATE_GRACE_MINUTES' },
+        update: expect.objectContaining({ config_value: '20' }),
+      }),
+    );
+    expect(upsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { config_key: 'ALLOW_ONLINE_VIDEO_REFUND' },
+        update: expect.objectContaining({ config_value: 'true' }),
       }),
     );
     // Cache đã bị xóa -> getCachedPolicySettings quay về default cho tới lần fetch tiếp theo
@@ -321,6 +356,7 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
       studentFaultPenaltyPercent: 15,
       tutorFaultPenaltyPercent: 25,
       attendanceLateGraceMinutes: 20,
+      allowOnlineVideoRefund: false,
     };
 
     const entries = getAdvisorPolicyEntries(customPolicy);

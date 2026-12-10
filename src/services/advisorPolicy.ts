@@ -67,6 +67,10 @@ export function getAdvisorPolicyEntries(
   const studentPenalty = policy.studentFaultPenaltyPercent;
   const tutorPenalty = policy.tutorFaultPenaltyPercent;
   const lateGraceMinutes = policy.attendanceLateGraceMinutes;
+  const allowOnlineVideoRefund = Boolean(policy.allowOnlineVideoRefund);
+  const onlineRefundSentence = allowOnlineVideoRefund
+    ? 'Khóa Online và Video được hỗ trợ xem xét hoàn tiền theo quy định hiện hành trên hệ thống.'
+    : 'Hiện chưa có chức năng hoàn tiền sau khi đã thanh toán khóa Online hoặc Video.';
 
   return [
     {
@@ -78,7 +82,7 @@ export function getAdvisorPolicyEntries(
         'Hệ thống tạo đơn đăng ký chờ thanh toán, sau đó thanh toán bằng số dư ví trên hệ thống. ' +
         `Khi thanh toán, ${tutorShare}% học phí chuyển cho gia sư và nền tảng thu ${platformFee}% phí dịch vụ. ` +
         'Mỗi khóa học chỉ đăng ký được một lần. Khóa Online sau khi thanh toán sẽ có lịch học các buổi, khóa Video xem được bài giảng ngay. ' +
-        'Hiện chưa có chức năng hoàn tiền sau khi đã thanh toán khóa Online hoặc Video.'
+        onlineRefundSentence
     },
     {
       id: 'wallet',
