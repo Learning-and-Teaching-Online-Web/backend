@@ -9,6 +9,10 @@ import {
 } from '../services/quiz.service';
 import { aiService, parseQuizAiResponse } from '../services/ai.service';
 import { env } from '../config/env';
+import {
+  sharedLessonQuizService,
+  toStudentExamQuizPayload
+} from '../services/sharedLessonQuiz.service';
 import type { GeneratedQuizPayload, QuizDifficulty } from '../types/ai.types';
 import { CourseServiceError, type LessonAiSummaryData } from '../types/lessonSummary.types';
 
@@ -257,31 +261,7 @@ export const quizController = {
 
       res.status(200).json({
         success: true,
-        data: {
-          quiz_id: quiz.quiz_id,
-          course_id: quiz.course_id,
-          title: quiz.title,
-          description: quiz.description,
-          time_limit_minutes: quiz.time_limit_minutes,
-          max_attempts: quiz.max_attempts,
-          passing_score: quiz.passing_score,
-          status: quiz.status,
-          generated_by_ai: quiz.generated_by_ai,
-          questions: quiz.questions.map((question) => ({
-            question_id: question.question_id,
-            quiz_id: question.quiz_id,
-            question_text: question.question_text,
-            question_type: question.question_type,
-            points: question.points,
-            order_index: question.order_index,
-            options: question.options.map((option) => ({
-              option_id: option.option_id,
-              question_id: option.question_id,
-              content: option.content,
-              order_index: option.order_index
-            }))
-          }))
-        }
+        data: toStudentExamQuizPayload(quiz)
       });
     } catch (error: unknown) {
       console.error('Error in getQuizForTaking:', error);
@@ -435,6 +415,99 @@ export const quizController = {
         success: false,
         error: message
       });
+    }
+  },
+
+  /**
+   * GET /api/quizzes/by-lesson/:lessonId
+   * Lấy đề Quiz dùng chung chính thức của bài học video (tự sinh 1 đề nếu bài đã duyệt mà chưa có).
+   */
+  async getSharedLessonQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawId = req.params.lessonId;
+      const lessonId = Array.isArray(rawId) ? rawId[0] : rawId;
+      if (!lessonId || !lessonId.trim()) {
+        res.status(400).json({ success: false, error: 'Thiếu mã bài giảng (lessonId)' });
+        return;
+      }
+
+      const result = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
+        lessonId.trim(),
+        userId,
+        userRole
+      );
+      res.status(200).json({ success: true, data: result.quiz });
+    } catch (error: unknown) {
+      if (error instanceof QuizServiceError || error instanceof CourseServiceError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      console.error('Error in getSharedLessonQuiz:', error);
+      const message = error instanceof Error ? error.message : 'Không thể tải bài Quiz của buổi học.';
+      res.status(500).json({ success: false, error: message });
+    }
+  },
+
+  /**
+   * POST /api/quizzes/by-lesson/:lessonId/regenerate
+   * Gia sư chủ khóa hoặc Admin tạo/tái tạo lại đề Quiz chung cho bài học đã được duyệt.
+   */
+  async regenerateSharedLessonQuiz(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const rawId = req.params.lessonId;
+      const lessonId = Array.isArray(rawId) ? rawId[0] : rawId;
+      if (!lessonId || !lessonId.trim()) {
+        res.status(400).json({ success: false, error: 'Thiếu mã bài giảng (lessonId)' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        numQuestions?: unknown;
+        difficulty?: unknown;
+        passingScore?: unknown;
+      };
+      const numQuestions =
+        typeof body.numQuestions === 'number' && Number.isFinite(body.numQuestions)
+          ? body.numQuestions
+          : undefined;
+      const passingScore =
+        typeof body.passingScore === 'number' && Number.isFinite(body.passingScore)
+          ? body.passingScore
+          : undefined;
+      const difficulty =
+        body.difficulty === 'easy' || body.difficulty === 'medium' || body.difficulty === 'hard'
+          ? body.difficulty
+          : undefined;
+
+      const result = await sharedLessonQuizService.regenerateSharedLessonQuiz(
+        lessonId.trim(),
+        userId,
+        userRole,
+        { numQuestions, difficulty, passingScore }
+      );
+      res.status(200).json({ success: true, data: result.quiz });
+    } catch (error: unknown) {
+      if (error instanceof QuizServiceError) {
+        res.status(error.statusCode).json({ success: false, error: error.message });
+        return;
+      }
+      console.error('Error in regenerateSharedLessonQuiz:', error);
+      const message = error instanceof Error ? error.message : 'Không thể sinh lại đề Quiz cho bài giảng.';
+      res.status(500).json({ success: false, error: message });
     }
   }
 };

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeVideoCourseProgressSummary } from '../course.service';
+import {
+  computeLessonWatchProgressMetrics,
+  computeVideoCourseProgressSummary,
+  courseService
+} from '../course.service';
 import { computeEnrolledCourseProgress } from '../booking.service';
 
 describe('lessonProgress calculation helpers', () => {
@@ -73,6 +77,56 @@ describe('lessonProgress calculation helpers', () => {
       total_sessions: 4,
       progress: 50
     });
+  });
+
+  it('computeLessonWatchProgressMetrics xét video_qualified tại ngưỡng 80% và chỉ hoàn thành khi quiz_passed = true', () => {
+    const partial = computeLessonWatchProgressMetrics({
+      currentWatchedSeconds: 0,
+      currentDurationSeconds: 0,
+      currentProgressPercent: 0,
+      currentVideoQualified: false,
+      reportedWatchedSeconds: 70,
+      reportedDurationSeconds: 100,
+      quizPassed: false
+    });
+    expect(partial).toEqual({
+      watched_seconds: 70,
+      video_duration_seconds: 100,
+      video_progress_percent: 70,
+      video_qualified: false,
+      is_completed: false
+    });
+
+    const videoReached80NoQuiz = computeLessonWatchProgressMetrics({
+      currentWatchedSeconds: 70,
+      currentDurationSeconds: 100,
+      currentProgressPercent: 70,
+      currentVideoQualified: false,
+      reportedWatchedSeconds: 80,
+      reportedDurationSeconds: 100,
+      quizPassed: false
+    });
+    expect(videoReached80NoQuiz.video_qualified).toBe(true);
+    expect(videoReached80NoQuiz.is_completed).toBe(false);
+
+    const videoReached80AndQuizPassed = computeLessonWatchProgressMetrics({
+      currentWatchedSeconds: 80,
+      currentDurationSeconds: 100,
+      currentProgressPercent: 80,
+      currentVideoQualified: true,
+      reportedWatchedSeconds: 60,
+      reportedDurationSeconds: 100,
+      quizPassed: true
+    });
+    expect(videoReached80AndQuizPassed.watched_seconds).toBe(80);
+    expect(videoReached80AndQuizPassed.video_qualified).toBe(true);
+    expect(videoReached80AndQuizPassed.is_completed).toBe(true);
+  });
+
+  it('chặn đánh dấu hoàn thành thủ công ở courseService.updateLessonProgress', async () => {
+    await expect(
+      courseService.updateLessonProgress('u1', 'student', 'c1', 'l1', true)
+    ).rejects.toMatchObject({ statusCode: 400 });
   });
 });
 

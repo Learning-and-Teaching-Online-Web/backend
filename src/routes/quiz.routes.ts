@@ -11,6 +11,8 @@ quizRoutes.get('/attempts/:attemptId', quizController.getAttemptDetail);
 quizRoutes.post('/simulate', quizController.simulateAttempt);
 quizRoutes.post('/generate', quizController.generateQuiz);
 quizRoutes.post('/generate-ai', quizController.generateQuiz);
+quizRoutes.get('/by-lesson/:lessonId', quizController.getSharedLessonQuiz);
+quizRoutes.post('/by-lesson/:lessonId/regenerate', quizController.regenerateSharedLessonQuiz);
 quizRoutes.get('/:id', quizController.getQuizForTaking);
 quizRoutes.post('/:id/submit', quizController.submitQuiz);
 

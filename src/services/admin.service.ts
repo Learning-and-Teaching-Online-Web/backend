@@ -16,6 +16,7 @@ import {
   type PolicySettings,
   type SnakePolicySettings,
 } from './systemConfig.service';
+import { sharedLessonQuizService } from './sharedLessonQuiz.service';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
 
 export class PolicyValidationError extends Error {
@@ -210,6 +211,10 @@ export const adminService = {
 
     const eligibility = await syncVideoCoursePublishEligibility(updated.course_id);
     markDirty('course', updated.course_id);
+
+    if (status === 'approved') {
+      void sharedLessonQuizService.ensureSharedLessonQuizInBackground(updated.lesson_id);
+    }
 
     return {
       lesson: updated,

@@ -7,6 +7,27 @@ import type {
   PublicCourseLessonView
 } from '../types/lessonSummary.types';
 
+export interface LessonProgressDetailRecord {
+  lesson_id: string;
+  watched_seconds: number;
+  video_duration_seconds: number;
+  video_progress_percent: number;
+  video_qualified: boolean;
+  quiz_passed: boolean;
+  passed_attempt_id: string | null;
+  is_completed: boolean;
+  completed_at: Date | null;
+}
+
+export interface UpsertLessonWatchProgressInput {
+  watched_seconds: number;
+  video_duration_seconds: number;
+  video_progress_percent: number;
+  video_qualified: boolean;
+  is_completed: boolean;
+  completed_at: Date | null;
+}
+
 /**
  * Loại bỏ `ai_summary` và `transcript` khỏi danh sách bài học trả về ở API public/listing,
  * đồng thời áp dụng quy tắc ẩn bài chưa duyệt & che `video_url` khi người xem chưa có quyền [BE-SUM-02].
@@ -461,7 +482,59 @@ export const courseRepository = {
     return rows.map((row) => row.lesson_id);
   },
 
-  async upsertLessonProgress(studentId: string, lessonId: string, isCompleted: boolean) {
+  async findLessonProgressByStudentAndLesson(
+    studentId: string,
+    lessonId: string
+  ): Promise<LessonProgressDetailRecord | null> {
+    return await prisma.lessonProgress.findUnique({
+      where: {
+        student_id_lesson_id: {
+          student_id: studentId,
+          lesson_id: lessonId
+        }
+      },
+      select: {
+        lesson_id: true,
+        watched_seconds: true,
+        video_duration_seconds: true,
+        video_progress_percent: true,
+        video_qualified: true,
+        quiz_passed: true,
+        passed_attempt_id: true,
+        is_completed: true,
+        completed_at: true
+      }
+    });
+  },
+
+  async getLessonProgressDetailsForCourse(
+    studentId: string,
+    courseId: string
+  ): Promise<LessonProgressDetailRecord[]> {
+    return await prisma.lessonProgress.findMany({
+      where: {
+        student_id: studentId,
+        lesson: { course_id: courseId }
+      },
+      select: {
+        lesson_id: true,
+        watched_seconds: true,
+        video_duration_seconds: true,
+        video_progress_percent: true,
+        video_qualified: true,
+        quiz_passed: true,
+        passed_attempt_id: true,
+        is_completed: true,
+        completed_at: true
+      }
+    });
+  },
+
+  async upsertLessonWatchProgress(
+    studentId: string,
+    lessonId: string,
+    data: UpsertLessonWatchProgressInput
+  ): Promise<LessonProgressDetailRecord> {
     const now = new Date();
     return await prisma.lessonProgress.upsert({
       where: {
@@ -473,13 +546,34 @@ export const courseRepository = {
       create: {
         student_id: studentId,
         lesson_id: lessonId,
-        is_completed: isCompleted,
-        completed_at: isCompleted ? now : null
+        watched_seconds: data.watched_seconds,
+        video_duration_seconds: data.video_duration_seconds,
+        video_progress_percent: data.video_progress_percent,
+        video_qualified: data.video_qualified,
+        quiz_passed: false,
+        passed_attempt_id: null,
+        is_completed: data.is_completed,
+        completed_at: data.completed_at
       },
       update: {
-        is_completed: isCompleted,
-        completed_at: isCompleted ? now : null,
+        watched_seconds: data.watched_seconds,
+        video_duration_seconds: data.video_duration_seconds,
+        video_progress_percent: data.video_progress_percent,
+        video_qualified: data.video_qualified,
+        is_completed: data.is_completed,
+        completed_at: data.completed_at,
         updated_at: now
+      },
+      select: {
+        lesson_id: true,
+        watched_seconds: true,
+        video_duration_seconds: true,
+        video_progress_percent: true,
+        video_qualified: true,
+        quiz_passed: true,
+        passed_attempt_id: true,
+        is_completed: true,
+        completed_at: true
       }
     });
   },
