@@ -1,6 +1,7 @@
 import { prisma } from '../config/prisma';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
 import { sanitizeCourseLessonsForListing } from './course.repository';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 function formatUserWithProfile(user: any) {
   if (!user) return user;
@@ -158,11 +159,13 @@ export const adminRepository = {
         update: {}
       });
     } else if (role === 'student') {
-      await prisma.studentProfile.upsert({
-        where: { user_id: userId },
-        create: { user_id: userId },
-        update: {}
-      });
+      await withUniqueStudentCodeRetry((studentCode) =>
+        prisma.studentProfile.upsert({
+          where: { user_id: userId },
+          create: { user_id: userId, student_code: studentCode },
+          update: {}
+        })
+      );
     } else if (role === 'admin') {
       await prisma.adminProfile.upsert({
         where: { user_id: userId },

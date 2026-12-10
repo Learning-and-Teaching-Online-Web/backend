@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 export const favoriteRepository = {
   async findStudentProfileByUserId(userId: string) {
@@ -8,9 +9,11 @@ export const favoriteRepository = {
   },
 
   async createStudentProfile(userId: string) {
-    return await prisma.studentProfile.create({
-      data: { user_id: userId }
-    });
+    return await withUniqueStudentCodeRetry((studentCode) =>
+      prisma.studentProfile.create({
+        data: { user_id: userId, student_code: studentCode }
+      })
+    );
   },
 
   async findFavorite(studentId: string, tutorId: string) {

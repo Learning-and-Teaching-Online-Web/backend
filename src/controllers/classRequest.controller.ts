@@ -9,6 +9,7 @@ import {
   getEffectiveEscrowDeadlineMinutes,
   getPolicySettings,
 } from '../services/systemConfig.service';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 export function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
@@ -445,13 +446,16 @@ export const classRequestController = {
         });
         if (!studentProfile) {
           try {
-            studentProfile = await (prisma as any).studentProfile.create({
-              data: {
-                user_id: user.user_id,
-                full_name: student_name || user.user_metadata?.full_name || '',
-                phone: phone || null,
-              },
-            });
+            studentProfile = await withUniqueStudentCodeRetry((studentCode) =>
+              (prisma as any).studentProfile.create({
+                data: {
+                  user_id: user.user_id,
+                  student_code: studentCode,
+                  full_name: student_name || user.user_metadata?.full_name || '',
+                  phone: phone || null,
+                },
+              })
+            );
           } catch (_) {
             // Ignore if profile auto-create fails
           }

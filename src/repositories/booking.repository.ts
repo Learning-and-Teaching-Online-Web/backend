@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 export const bookingRepository = {
   // Find student profile by user_id
@@ -12,11 +13,11 @@ export const bookingRepository = {
 
   // Create student profile for user
   async createStudentProfile(userId: string) {
-    const data = await prisma.studentProfile.create({
-      data: { user_id: userId }
-    });
-
-    return data;
+    return await withUniqueStudentCodeRetry((studentCode) =>
+      prisma.studentProfile.create({
+        data: { user_id: userId, student_code: studentCode }
+      })
+    );
   },
 
   // Insert new booking
