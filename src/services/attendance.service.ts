@@ -10,7 +10,9 @@ import type {
   OverrideAttendanceInput,
   RollCallAttendanceResult,
   SessionAttendanceOverview,
-  StudentAttendanceDetailItem
+  StudentAttendanceDetailItem,
+  StudentCourseAttendanceResult,
+  StudentCourseScheduleAttendanceItem
 } from '../types/classroom.types';
 
 export const VALID_ATTENDANCE_STATUSES: readonly AttendanceStatus[] = [
@@ -783,6 +785,89 @@ export const attendanceService = {
         end_time: schedule.end_time,
         students
       }
+    };
+  },
+
+  /**
+   * Lấy toàn bộ trạng thái điểm danh các buổi học đã hoàn thành (completed) của học viên trong 1 khóa học.
+   */
+  async getMyCourseAttendance(
+    courseId: string,
+    userId: string,
+    userRole: string | undefined
+  ): Promise<StudentCourseAttendanceResult> {
+    if (!courseId || courseId.trim() === '') {
+      throw new AttendanceError('Thiếu mã khóa học (courseId)', 400);
+    }
+    if (!userId) {
+      throw new AttendanceError('Thông tin xác thực người dùng không hợp lệ', 401);
+    }
+    if (userRole !== 'student') {
+      throw new AttendanceError('Chỉ học viên mới có thể xem lịch sử điểm danh cá nhân của khóa học', 403);
+    }
+
+    const course = await attendanceRepository.findCourseWithSchedulesByCourseId(courseId.trim());
+    if (!course) {
+      throw new AttendanceError('Không tìm thấy khóa học này', 404);
+    }
+
+    const student = await attendanceRepository.findStudentProfileByUserId(userId);
+    if (!student) {
+      throw new AttendanceError('Học sinh chưa tạo hồ sơ học viên', 403);
+    }
+
+    const validBooking = await attendanceRepository.findValidBookingForStudent(
+      student.student_id,
+      course.course_id
+    );
+    if (!validBooking) {
+      throw new AttendanceError('Học sinh chưa mua hoặc chưa thanh toán khóa học', 403);
+    }
+
+    const completedSchedules = course.schedules.filter((s) => s.status === 'completed');
+    const attendances: Record<string, StudentCourseScheduleAttendanceItem> = {};
+    if (completedSchedules.length === 0) {
+      return {
+        course_id: course.course_id,
+        attendances
+      };
+    }
+
+    const records = await attendanceRepository.findByStudentAndScheduleIds(
+      student.student_id,
+      completedSchedules.map((s) => s.schedule_id)
+    );
+    const recordBySchedule = new Map<string, SessionAttendance>();
+    for (const record of records) {
+      recordBySchedule.set(record.schedule_id, record);
+    }
+
+    for (const schedule of completedSchedules) {
+      const record = recordBySchedule.get(schedule.schedule_id);
+      attendances[schedule.schedule_id] = record
+        ? {
+            schedule_id: schedule.schedule_id,
+            status: record.status,
+            first_joined_at: record.first_joined_at,
+            last_left_at: record.last_left_at,
+            total_duration_seconds: record.total_duration_seconds,
+            is_manual_override: record.is_manual_override,
+            note: record.note
+          }
+        : {
+            schedule_id: schedule.schedule_id,
+            status: 'absent',
+            first_joined_at: null,
+            last_left_at: null,
+            total_duration_seconds: 0,
+            is_manual_override: false,
+            note: null
+          };
+    }
+
+    return {
+      course_id: course.course_id,
+      attendances
     };
   }
 };

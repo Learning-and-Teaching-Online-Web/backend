@@ -8,9 +8,10 @@ import {
   type UploadedLessonMedia
 } from '../services/course.service';
 import type { UpdateLessonSummaryPayload } from '../types/lessonSummary.types';
+import { AttendanceError, attendanceService } from '../services/attendance.service';
 
 function resolveCourseErrorStatus(error: unknown, fallbackStatus = 400): { status: number; message: string } {
-  if (error instanceof CourseServiceError) {
+  if (error instanceof CourseServiceError || error instanceof AttendanceError) {
     return { status: error.statusCode, message: error.message };
   }
   const message = error instanceof Error ? error.message : String(error);
@@ -308,6 +309,25 @@ export const courseController = {
       res.status(200).json({ success: true, data: result });
     } catch (error: unknown) {
       console.error('Error in getProgress controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
+  async getMyAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      const courseId = req.params.id as string;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const result = await attendanceService.getMyCourseAttendance(courseId, userId, userRole);
+      res.status(200).json({ success: true, data: result });
+    } catch (error: unknown) {
+      console.error('Error in getMyAttendance controller:', error);
       const { status, message } = resolveCourseErrorStatus(error);
       res.status(status).json({ success: false, error: message });
     }
