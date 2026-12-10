@@ -40,6 +40,12 @@ export interface CalculatedQuizScore {
 
 export interface SubmitQuizResult extends CalculatedQuizScore {
   attempt: QuizAttempt;
+  lesson_progress?: {
+    lesson_id: string;
+    video_qualified: boolean;
+    quiz_passed: boolean;
+    is_completed: boolean;
+  } | null;
 }
 
 export interface AttemptOptionDetail {
@@ -212,7 +218,8 @@ export const quizService = {
       input.studentId,
       input.quizId
     );
-    if (quiz.max_attempts > 0 && attemptCount >= quiz.max_attempts) {
+    // Quiz gắn lesson_id dùng để xét điều kiện hoàn thành bài học nên cho phép thi lại đến khi đạt
+    if (!quiz.lesson_id && quiz.max_attempts > 0 && attemptCount >= quiz.max_attempts) {
       throw new QuizServiceError('Bạn đã hết số lượt làm bài cho phép', 403);
     }
 
@@ -236,9 +243,27 @@ export const quizService = {
       completed_at: new Date()
     });
 
+    let lessonProgressSummary: SubmitQuizResult['lesson_progress'] = null;
+    if (quiz.lesson_id && scoringResult.is_passed) {
+      const updatedProgress = await quizRepository.markLessonQuizPassed(
+        input.studentId,
+        quiz.lesson_id,
+        attempt.attempt_id
+      );
+      if (updatedProgress) {
+        lessonProgressSummary = {
+          lesson_id: updatedProgress.lesson_id,
+          video_qualified: Boolean(updatedProgress.video_qualified),
+          quiz_passed: Boolean(updatedProgress.quiz_passed),
+          is_completed: Boolean(updatedProgress.is_completed)
+        };
+      }
+    }
+
     return {
       ...scoringResult,
-      attempt
+      attempt,
+      ...(lessonProgressSummary ? { lesson_progress: lessonProgressSummary } : {})
     };
   },
 

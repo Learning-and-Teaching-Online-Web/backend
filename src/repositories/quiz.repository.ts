@@ -197,6 +197,55 @@ export const quizRepository = {
     });
   },
 
+  async markLessonQuizPassed(
+    studentId: string,
+    lessonId: string,
+    attemptId: string
+  ) {
+    const now = new Date();
+    const existing = await prisma.lessonProgress.findUnique({
+      where: {
+        student_id_lesson_id: {
+          student_id: studentId,
+          lesson_id: lessonId
+        }
+      },
+      select: {
+        video_qualified: true,
+        completed_at: true
+      }
+    });
+
+    const isCompleted = Boolean(existing?.video_qualified);
+    return await prisma.lessonProgress.upsert({
+      where: {
+        student_id_lesson_id: {
+          student_id: studentId,
+          lesson_id: lessonId
+        }
+      },
+      create: {
+        student_id: studentId,
+        lesson_id: lessonId,
+        watched_seconds: 0,
+        video_duration_seconds: 0,
+        video_progress_percent: 0,
+        video_qualified: false,
+        quiz_passed: true,
+        passed_attempt_id: attemptId,
+        is_completed: false,
+        completed_at: null
+      },
+      update: {
+        quiz_passed: true,
+        passed_attempt_id: attemptId,
+        is_completed: isCompleted,
+        completed_at: isCompleted ? (existing?.completed_at ?? now) : null,
+        updated_at: now
+      }
+    });
+  },
+
   async findFirstQuiz() {
     return await prisma.quiz.findFirst();
   },

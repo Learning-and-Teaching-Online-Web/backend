@@ -1,7 +1,8 @@
 import type { CourseLesson } from '@prisma/client';
 import {
   courseRepository,
-  sanitizeCourseLessonsForListing
+  sanitizeCourseLessonsForListing,
+  type LessonProgressDetailRecord
 } from '../repositories/course.repository';
 import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
@@ -1110,22 +1111,38 @@ export const courseService = {
     const lessons = filterApprovedLessons(rawLessons);
     const student = await courseRepository.findStudentProfileByUserId(userId);
     if (!student) {
-      return computeVideoCourseProgressSummary(lessons, new Set());
+      return {
+        ...computeVideoCourseProgressSummary(lessons, new Set()),
+        lesson_progress_map: {} as Record<string, LessonProgressDetailRecord>
+      };
     }
 
-    const completedIds = await courseRepository.getCompletedLessonIdsForCourse(
+    const details = await courseRepository.getLessonProgressDetailsForCourse(
       student.student_id,
       courseId
     );
-    return computeVideoCourseProgressSummary(lessons, new Set(completedIds));
+    const progressMap: Record<string, LessonProgressDetailRecord> = {};
+    const completedIds: string[] = [];
+
+    for (const row of details) {
+      progressMap[row.lesson_id] = row;
+      if (row.is_completed) {
+        completedIds.push(row.lesson_id);
+      }
+    }
+
+    return {
+      ...computeVideoCourseProgressSummary(lessons, new Set(completedIds)),
+      lesson_progress_map: progressMap
+    };
   },
 
-  async updateLessonProgress(
+  async recordLessonWatchProgress(
     userId: string,
     userRole: string | undefined,
     courseId: string,
     lessonId: string,
-    isCompleted: boolean
+    payload: { watchedSeconds: number; durationSeconds: number }
   ) {
     await this.verifyCourseAccessForUser(userId, userRole, courseId);
     const lesson = await this.verifyLessonBelongsToCourse(courseId, lessonId);
@@ -1142,18 +1159,47 @@ export const courseService = {
       throw new CourseServiceError(403, 'Chỉ tài khoản học viên mới có thể lưu tiến độ bài học');
     }
 
-    await courseRepository.upsertLessonProgress(student.student_id, lessonId, isCompleted);
-
-    const lessons = filterApprovedLessons(await courseRepository.getLessonsByCourseId(courseId));
-    const completedIds = await courseRepository.getCompletedLessonIdsForCourse(
+    const existing = await courseRepository.findLessonProgressByStudentAndLesson(
       student.student_id,
-      courseId
+      lessonId
     );
+    const metrics = computeLessonWatchProgressMetrics({
+      currentWatchedSeconds: existing?.watched_seconds ?? 0,
+      currentDurationSeconds: existing?.video_duration_seconds ?? 0,
+      currentProgressPercent: existing?.video_progress_percent ?? 0,
+      currentVideoQualified: existing?.video_qualified ?? false,
+      reportedWatchedSeconds: payload.watchedSeconds,
+      reportedDurationSeconds: payload.durationSeconds,
+      quizPassed: existing?.quiz_passed ?? false
+    });
+
+    const saved = await courseRepository.upsertLessonWatchProgress(student.student_id, lessonId, {
+      watched_seconds: metrics.watched_seconds,
+      video_duration_seconds: metrics.video_duration_seconds,
+      video_progress_percent: metrics.video_progress_percent,
+      video_qualified: metrics.video_qualified,
+      is_completed: metrics.is_completed,
+      completed_at: metrics.is_completed ? (existing?.completed_at ?? new Date()) : null
+    });
+
+    const progressSummary = await this.getCourseLessonProgress(userId, courseId);
     return {
-      lesson_id: lessonId,
-      is_completed: isCompleted,
-      ...computeVideoCourseProgressSummary(lessons, new Set(completedIds))
+      lesson_progress: saved,
+      ...progressSummary
     };
+  },
+
+  async updateLessonProgress(
+    _userId: string,
+    _userRole: string | undefined,
+    _courseId: string,
+    _lessonId: string,
+    _isCompleted: boolean
+  ) {
+    throw new CourseServiceError(
+      400,
+      'Hệ thống không còn hỗ trợ đánh dấu hoàn thành thủ công. Học viên cần xem tối thiểu 80% thời lượng video và làm bài Quiz đạt điểm tối thiểu.'
+    );
   },
 
   // List all courses with filtering
@@ -1287,6 +1333,66 @@ export const courseService = {
  * @param studentId ID của học sinh (tùy chọn)
  * @returns Tỷ lệ phần trăm tiến độ hoàn thành (0 - 100)
  */
+export const LESSON_VIDEO_QUALIFY_PERCENT = 80;
+
+export function computeLessonWatchProgressMetrics(params: {
+  currentWatchedSeconds: number;
+  currentDurationSeconds: number;
+  currentProgressPercent: number;
+  currentVideoQualified: boolean;
+  reportedWatchedSeconds: number;
+  reportedDurationSeconds: number;
+  quizPassed: boolean;
+}): {
+  watched_seconds: number;
+  video_duration_seconds: number;
+  video_progress_percent: number;
+  video_qualified: boolean;
+  is_completed: boolean;
+} {
+  const safeCurrentWatched = Number.isFinite(params.currentWatchedSeconds)
+    ? Math.max(0, Math.floor(params.currentWatchedSeconds))
+    : 0;
+  const safeCurrentDuration = Number.isFinite(params.currentDurationSeconds)
+    ? Math.max(0, Math.floor(params.currentDurationSeconds))
+    : 0;
+  const safeReportedWatched = Number.isFinite(params.reportedWatchedSeconds)
+    ? Math.max(0, Math.floor(params.reportedWatchedSeconds))
+    : 0;
+  const safeReportedDuration = Number.isFinite(params.reportedDurationSeconds)
+    ? Math.max(0, Math.floor(params.reportedDurationSeconds))
+    : 0;
+
+  const durationSeconds = Math.max(safeCurrentDuration, safeReportedDuration);
+  const rawWatched = Math.max(safeCurrentWatched, safeReportedWatched);
+  const watchedSeconds = durationSeconds > 0 ? Math.min(durationSeconds, rawWatched) : rawWatched;
+
+  const computedPercent =
+    durationSeconds > 0
+      ? Math.min(100, Math.round((watchedSeconds / durationSeconds) * 10000) / 100)
+      : 0;
+  const priorPercent = Number.isFinite(params.currentProgressPercent)
+    ? Math.max(0, Number(params.currentProgressPercent))
+    : 0;
+
+  const videoProgressPercent = params.currentVideoQualified
+    ? Math.max(LESSON_VIDEO_QUALIFY_PERCENT, priorPercent, computedPercent)
+    : Math.max(priorPercent, computedPercent);
+
+  const videoQualified = Boolean(
+    params.currentVideoQualified ||
+      (durationSeconds > 0 && videoProgressPercent >= LESSON_VIDEO_QUALIFY_PERCENT)
+  );
+
+  return {
+    watched_seconds: watchedSeconds,
+    video_duration_seconds: durationSeconds,
+    video_progress_percent: videoProgressPercent,
+    video_qualified: videoQualified,
+    is_completed: Boolean(videoQualified && params.quizPassed)
+  };
+}
+
 export function computeVideoCourseProgressSummary(
   lessons: ReadonlyArray<{ lesson_id: string }>,
   completedLessonIds: ReadonlySet<string>

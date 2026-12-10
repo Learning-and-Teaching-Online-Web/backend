@@ -333,6 +333,40 @@ export const courseController = {
     }
   },
 
+  async recordLessonWatchProgress(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+      const courseId = req.params.id as string;
+      const lessonId = req.params.lessonId as string;
+
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+
+      const watchedSeconds = Number(req.body?.watched_seconds ?? 0);
+      const durationSeconds = Number(req.body?.duration_seconds ?? 0);
+      if (!Number.isFinite(watchedSeconds) || watchedSeconds < 0 || !Number.isFinite(durationSeconds) || durationSeconds < 0) {
+        res.status(400).json({ success: false, error: 'Thông số thời lượng xem video không hợp lệ' });
+        return;
+      }
+
+      const result = await courseService.recordLessonWatchProgress(
+        userId,
+        userRole,
+        courseId,
+        lessonId,
+        { watchedSeconds, durationSeconds }
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (error: unknown) {
+      console.error('Error in recordLessonWatchProgress controller:', error);
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
+    }
+  },
+
   async updateLessonProgress(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const userId = req.user?.id;
