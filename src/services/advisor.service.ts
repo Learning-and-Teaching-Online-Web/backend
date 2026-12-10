@@ -12,6 +12,7 @@ import type {
 } from '../types/advisor.types';
 import { collapseWhitespace, hashContent, normalizeVietnamese } from '../utils/advisorText';
 import { getAdvisorPolicyEntries, type AdvisorPolicyEntry, type AdvisorPolicyId } from './advisorPolicy';
+import { getPolicySettings, type PolicySettings } from './systemConfig.service';
 import { aiService } from './ai.service';
 import {
   buildPriceBands,
@@ -534,20 +535,20 @@ function refundTopicAsked(message: string): boolean {
   return REFUND_PATTERN.test(normalizeVietnamese(message));
 }
 
-function refundAdviceFor(slots: AdvisorSlots): RefundAdvice {
-  return getRefundAdvice(slots.learning_mode === 'any' ? undefined : slots.learning_mode);
+function refundAdviceFor(slots: AdvisorSlots, policy?: PolicySettings): RefundAdvice {
+  return getRefundAdvice(slots.learning_mode === 'any' ? undefined : slots.learning_mode, policy);
 }
 
 async function handlePolicy(context: ChatContext): Promise<BranchResult> {
-  const retrieval = await retrieve(context.intent);
+  const [retrieval, policy] = await Promise.all([retrieve(context.intent), getPolicySettings()]);
   const entriesById = new Map<AdvisorPolicyId, AdvisorPolicyEntry>(
-    getAdvisorPolicyEntries().map((entry) => [entry.id, entry])
+    getAdvisorPolicyEntries(policy).map((entry) => [entry.id, entry])
   );
   const entries = retrieval.policies.flatMap((hit) => {
     const entry = entriesById.get(hit.policy_id);
     return entry ? [entry] : [];
   });
-  const refund = refundTopicAsked(context.message) ? refundAdviceFor(context.slots) : null;
+  const refund = refundTopicAsked(context.message) ? refundAdviceFor(context.slots, policy) : null;
 
   if (entries.length === 0 && !refund) {
     return {
@@ -605,11 +606,12 @@ async function handleOfflineGuide(context: ChatContext): Promise<BranchResult> {
   const searchCourses = context.intent.intent !== 'offline_guide';
   const retrieval = searchCourses ? await retrieve(context.intent) : null;
 
+  const policy = await getPolicySettings();
   const courses = (retrieval?.candidates ?? []).flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
-  const flow = getAdvisorPolicyEntries().find((entry) => entry.id === 'offline_flow');
+  const flow = getAdvisorPolicyEntries(policy).find((entry) => entry.id === 'offline_flow');
   const prices = await safeReferencePrices(context.slots);
   const draft = draftClassRequest(context.slots);
-  const refund = refundTopicAsked(context.message) ? refundAdviceFor({ ...context.slots, learning_mode: 'offline' }) : null;
+  const refund = refundTopicAsked(context.message) ? refundAdviceFor({ ...context.slots, learning_mode: 'offline' }, policy) : null;
 
   const courseCards = courses.slice(0, MAX_CARDS - 1).map(toCourseCard);
   const cards: AdvisorCard[] = [toRequestFormCard(), ...courseCards];

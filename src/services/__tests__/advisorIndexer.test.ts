@@ -201,7 +201,7 @@ describe('advisorIndexer — indexEntity', () => {
     const totals = await indexStaticDocs();
 
     expect(mockEmbedTexts).toHaveBeenCalledTimes(2);
-    expect(mockEmbedTexts.mock.calls[0][0]).toHaveLength(7);
+    expect(mockEmbedTexts.mock.calls[0][0]).toHaveLength(11);
     expect(totals.embedded).toBe(mockRepo.upsertChunk.mock.calls.length);
     expect(mockRepo.deleteByEntity).toHaveBeenCalledWith('glossary', 'cu-khong-con');
   });

@@ -18,6 +18,7 @@ import {
   STUDENT_FAULT_PENALTY_PERCENT,
   TUTOR_FAULT_PENALTY_PERCENT
 } from './advisorPolicy';
+import { getCachedPolicySettings, type PolicySettings } from './systemConfig.service';
 import { fetchPublicCourseData, type CourseCandidateData } from './advisorRetriever.service';
 
 /**
@@ -401,22 +402,40 @@ export interface RefundAdvice {
  * Quy tắc hoàn tiền đúng theo code nghiệp vụ. Khóa Online/Video KHÔNG có hoàn tiền sau khi thanh toán;
  * học Offline được gửi yêu cầu hủy lớp trong 7 ngày kể từ ngày giao lớp.
  */
-export function getRefundAdvice(courseType?: AdvisorCourseType | null): RefundAdvice {
-  const noRefund =
-    'Khóa Online và Video hiện chưa có chức năng hoàn tiền sau khi đã thanh toán, nên hãy xem kỹ nội dung và lịch học trước khi đăng ký.';
+export function getRefundAdvice(
+  courseType?: AdvisorCourseType | null,
+  policy: PolicySettings = getCachedPolicySettings()
+): RefundAdvice {
+  const refundDays = policy.refundWindowDays ?? REFUND_WINDOW_DAYS;
+  const studentPenalty = policy.studentFaultPenaltyPercent ?? STUDENT_FAULT_PENALTY_PERCENT;
+  const tutorPenalty = policy.tutorFaultPenaltyPercent ?? TUTOR_FAULT_PENALTY_PERCENT;
+  const placementFee = policy.commissionRatePercent ?? PLACEMENT_FEE_PERCENT;
+  const allowOnlineVideoRefund = Boolean(policy.allowOnlineVideoRefund);
+
+  const onlineVideoRefundText = allowOnlineVideoRefund
+    ? 'Khóa Online và Video hiện đang mở chính sách xem xét hoàn tiền theo cấu hình mới nhất của hệ thống.'
+    : 'Khóa Online và Video hiện chưa có chức năng hoàn tiền sau khi đã thanh toán, nên hãy xem kỹ nội dung và lịch học trước khi đăng ký.';
   const offlineRule =
-    `Với lớp Offline, học viên hoặc gia sư được gửi yêu cầu hủy lớp và hoàn tiền trong ${REFUND_WINDOW_DAYS} ngày kể từ ngày giao lớp; ` +
-    `Admin xem xét và xác định bên có lỗi. Lỗi thuộc học viên: phạt ${STUDENT_FAULT_PENALTY_PERCENT}% học phí (hoàn ${100 - STUDENT_FAULT_PENALTY_PERCENT}%), ` +
-    `gia sư được hoàn 100% phí nhận lớp (${PLACEMENT_FEE_PERCENT}% học phí tháng đầu). ` +
-    `Lỗi thuộc gia sư: phạt ${TUTOR_FAULT_PENALTY_PERCENT}% phí nhận lớp (hoàn ${100 - TUTOR_FAULT_PENALTY_PERCENT}%), học viên được hoàn 100% học phí.`;
+    `Với lớp Offline, học viên hoặc gia sư được gửi yêu cầu hủy lớp và hoàn tiền trong ${refundDays} ngày kể từ ngày giao lớp; ` +
+    `Admin xem xét và xác định bên có lỗi. Lỗi thuộc học viên: phạt ${studentPenalty}% học phí (hoàn ${100 - studentPenalty}%), ` +
+    `gia sư được hoàn 100% phí nhận lớp (${placementFee}% học phí tháng đầu). ` +
+    `Lỗi thuộc gia sư: phạt ${tutorPenalty}% phí nhận lớp (hoàn ${100 - tutorPenalty}%), học viên được hoàn 100% học phí.`;
 
   if (courseType === 'offline') {
     return { refundable: true, applies_to: 'offline', message: offlineRule };
   }
   if (courseType === 'online' || courseType === 'video') {
-    return { refundable: false, applies_to: 'online_video', message: noRefund };
+    return {
+      refundable: allowOnlineVideoRefund,
+      applies_to: 'online_video',
+      message: onlineVideoRefundText
+    };
   }
-  return { refundable: false, applies_to: 'unknown', message: `${offlineRule} ${noRefund}` };
+  return {
+    refundable: allowOnlineVideoRefund,
+    applies_to: 'unknown',
+    message: `${offlineRule} ${onlineVideoRefundText}`
+  };
 }
 
 export const advisorTools = {
