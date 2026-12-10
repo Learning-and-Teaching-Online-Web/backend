@@ -294,6 +294,7 @@ model StudentProfile {
   grade_level GradeLevel? // Khối lớp học của học sinh (Lớp 1 - 12)
 
   // 2. Personal Information & Academic Level
+  student_code   String?   @unique // Mã số học viên cấp tự động (VD: HV482910)
   full_name      String    @default("") // Họ và tên đầy đủ
   phone          String? // Số điện thoại liên hệ
   avatar_url     String? // Đường dẫn ảnh đại diện
