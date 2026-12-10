@@ -6,6 +6,14 @@ import { env } from '../config/env';
 export const authController = {
   async signUp(req: Request, res: Response): Promise<void> {
     try {
+      const agreedTerms = req.body?.agreed_terms;
+      if (agreedTerms === false || (agreedTerms !== undefined && typeof agreedTerms !== 'boolean')) {
+        res.status(400).json({
+          success: false,
+          error: 'Bạn cần đồng ý với Điều khoản và Chính sách để đăng ký tài khoản.'
+        });
+        return;
+      }
       const result = await authService.signUp(req.body);
       res.status(201).json({ success: true, message: result.message, data: result });
     } catch (error: any) {

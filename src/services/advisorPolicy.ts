@@ -41,6 +41,11 @@ export interface AdvisorPolicyEntry {
   content: string;
 }
 
+export interface PolicyFaq {
+  question: string;
+  answer: string;
+}
+
 /** Các tỉ lệ phần trăm hợp lệ theo chính sách hiện tại (dùng cho grounding guard). */
 export function getPolicyPercents(policy: PolicySettings = getCachedPolicySettings()): number[] {
   return [
@@ -189,4 +194,41 @@ export function buildPolicyDocs(
       content_hash: hashContent(content)
     };
   });
+}
+
+/** Danh sách câu hỏi thường gặp dùng cho trang chính sách công khai (số liệu đồng bộ với system_configs). */
+export function getPolicyFaqs(
+  policy: PolicySettings = getCachedPolicySettings()
+): PolicyFaq[] {
+  const tutorShare = 100 - policy.platformFeePercent;
+  return [
+    {
+      question: 'Nền tảng thu phí bao nhiêu cho khóa học Online và Video?',
+      answer: `Khi học viên thanh toán khóa Online hoặc Video, gia sư nhận ${tutorShare}% học phí vào ví và nền tảng thu ${policy.platformFeePercent}% phí dịch vụ.`
+    },
+    {
+      question: 'Phí nhận lớp Offline của gia sư là bao nhiêu?',
+      answer: `Gia sư nộp phí nhận lớp bằng ${policy.commissionRatePercent}% học phí tháng đầu khi tham gia ký quỹ (escrow) cho lớp Offline.`
+    },
+    {
+      question: 'Thời hạn nộp tiền giữ chỗ (ký quỹ) lớp Offline là bao lâu?',
+      answer: `Sau khi Admin giao lớp, học viên và gia sư có ${policy.escrowPaymentDeadlineHours} giờ để hoàn tất nộp tiền giữ chỗ qua ví.`
+    },
+    {
+      question: 'Học viên hoặc gia sư được yêu cầu hủy lớp/hoàn tiền Offline trong bao lâu?',
+      answer: `Trong vòng ${policy.refundWindowDays} ngày kể từ khi lớp được giao, hai bên có thể gửi yêu cầu hủy lớp và hoàn tiền. Lỗi thuộc học viên bị phạt ${policy.studentFaultPenaltyPercent}% học phí; lỗi thuộc gia sư bị phạt ${policy.tutorFaultPenaltyPercent}% phí nhận lớp.`
+    },
+    {
+      question: 'Vào lớp Online trễ bao nhiêu phút thì bị tính đi trễ (late)?',
+      answer: `Học viên vào phòng học trong vòng ${policy.attendanceLateGraceMinutes} phút đầu tính là có mặt (present); quá ${policy.attendanceLateGraceMinutes} phút sẽ tính đi trễ (late).`
+    },
+    {
+      question: 'Khóa học Video khi nào mới được mở bán?',
+      answer: 'Khóa Video cần ở trạng thái đã xuất bản (published) và có ít nhất 1 bài giảng video được Admin phê duyệt. Đường dẫn video_url chỉ hiển thị cho học viên đã thanh toán.'
+    },
+    {
+      question: 'Chatbox AI Gemini có đảm bảo an toàn thông tin không?',
+      answer: 'Chatbox AI chỉ trả lời dựa trên dữ liệu thật của hệ thống qua bộ kiểm tra grounding guard và không yêu cầu hay xử lý mật khẩu, OTP hoặc thông tin thẻ ngân hàng.'
+    }
+  ];
 }

@@ -1,8 +1,30 @@
 import { adminRepository } from '../repositories/admin.repository';
 import { prisma } from '../config/prisma';
-import { markDirty, markTutorDirty, markUserDirty } from './advisorIndexer.service';
+import { markDirty, markTutorDirty, markUserDirty, scheduleStaticDocsReindex } from './advisorIndexer.service';
 import { syncVideoCoursePublishEligibility } from './course.service';
+import {
+  POLICY_FIELD_LIMITS,
+  SNAKE_TO_POLICY_FIELD,
+  computePolicyVersion,
+  getDefaultPolicySettings,
+  getPolicyMeta,
+  isValidPolicyValue,
+  toSnakePolicySettings,
+  updatePolicySettings,
+  type PolicySettings,
+  type SnakePolicySettings,
+} from './systemConfig.service';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
+
+export class PolicyValidationError extends Error {
+  public readonly details: string[];
+
+  constructor(message: string, details: string[] = []) {
+    super(message);
+    this.name = 'PolicyValidationError';
+    this.details = details;
+  }
+}
 
 export const adminService = {
   async getDashboardStats() {
@@ -227,5 +249,81 @@ export const adminService = {
       throw new Error('Trạng thái rút tiền không hợp lệ');
     }
     return await adminRepository.updatePayoutStatus(payoutId, status as PayoutStatus, adminId);
-  }
+  },
+
+  async getPolicies() {
+    const { settings, updated_at, version } = await getPolicyMeta();
+    const defaults = getDefaultPolicySettings();
+
+    const constraints = Object.fromEntries(
+      (Object.keys(SNAKE_TO_POLICY_FIELD) as Array<keyof SnakePolicySettings>).map((snakeKey) => {
+        const field = SNAKE_TO_POLICY_FIELD[snakeKey];
+        return [snakeKey, POLICY_FIELD_LIMITS[field]];
+      }),
+    ) as Record<keyof SnakePolicySettings, { min: number; max: number; label: string }>;
+
+    return {
+      settings: toSnakePolicySettings(settings),
+      defaults: toSnakePolicySettings(defaults),
+      constraints,
+      version,
+      updated_at: updated_at ? updated_at.toISOString() : null,
+    };
+  },
+
+  async updatePolicies(rawBody: unknown) {
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      throw new PolicyValidationError('Dữ liệu cấu hình chính sách không hợp lệ.');
+    }
+
+    const body = rawBody as Record<string, unknown>;
+    const keys = Object.keys(body).filter((key) => body[key] !== undefined);
+    if (keys.length === 0) {
+      throw new PolicyValidationError('Vui lòng cung cấp ít nhất một tham số chính sách cần cập nhật.');
+    }
+
+    const errors: string[] = [];
+    const patch: Partial<PolicySettings> = {};
+
+    for (const key of keys) {
+      if (!(key in SNAKE_TO_POLICY_FIELD)) {
+        errors.push(`Tham số "${key}" không được hỗ trợ.`);
+        continue;
+      }
+
+      const snakeKey = key as keyof SnakePolicySettings;
+      const field = SNAKE_TO_POLICY_FIELD[snakeKey];
+      const limit = POLICY_FIELD_LIMITS[field];
+      const value = body[key];
+
+      if (typeof value !== 'number' || !isValidPolicyValue(field, value)) {
+        errors.push(
+          `Tham số "${snakeKey}" (${limit.label}) phải là số trong khoảng ${limit.min} đến ${limit.max}.`,
+        );
+        continue;
+      }
+
+      patch[field] = value;
+    }
+
+    if (errors.length > 0) {
+      throw new PolicyValidationError(errors[0], errors);
+    }
+
+    const updated = await updatePolicySettings(patch);
+    const version = computePolicyVersion(updated);
+
+    try {
+      scheduleStaticDocsReindex();
+    } catch (reindexError) {
+      console.error('[adminService] scheduleStaticDocsReindex failed:', reindexError);
+    }
+
+    return {
+      settings: toSnakePolicySettings(updated),
+      version,
+      updated_at: new Date().toISOString(),
+      reindex: 'scheduled' as const,
+    };
+  },
 };

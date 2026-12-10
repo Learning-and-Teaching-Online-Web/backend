@@ -8,7 +8,11 @@ import { emailService } from './email.service';
 export const authService = {
   // Logic Đăng ký tài khoản (Tạo user + gửi email xác minh)
   async signUp(body: any) {
-    const { email, password, fullName, phone, gender, dateOfBirth, role } = body;
+    const { email, password, fullName, phone, gender, dateOfBirth, role, agreed_terms } = body ?? {};
+
+    if (agreed_terms === false || (agreed_terms !== undefined && typeof agreed_terms !== 'boolean')) {
+      throw new Error('Bạn cần đồng ý với Điều khoản và Chính sách để đăng ký tài khoản.');
+    }
 
     if (!email || !password || !fullName) {
       throw new Error('Email, mật khẩu và họ tên là bắt buộc');

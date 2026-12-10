@@ -16,7 +16,8 @@ import {
   PLATFORM_FEE_PERCENT,
   REFUND_WINDOW_DAYS,
   buildPolicyDocs,
-  getAdvisorPolicyEntries
+  getAdvisorPolicyEntries,
+  getPolicyFaqs
 } from '../advisorPolicy';
 
 describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
@@ -90,6 +91,10 @@ describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
     expect(byId.buy_online_video).toContain('chưa có chức năng hoàn tiền');
     expect(byId.role_restrictions).toContain('Chỉ tài khoản học viên');
     expect(byId.free_course).toContain('0 đồng');
+
+    const faqs = getPolicyFaqs();
+    expect(faqs.length).toBeGreaterThanOrEqual(5);
+    expect(faqs[0].answer).toContain('90%');
   });
 });
 
