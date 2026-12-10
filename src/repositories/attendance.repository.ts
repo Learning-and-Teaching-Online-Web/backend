@@ -22,7 +22,7 @@ export interface ScheduleAttendanceWithCourse extends ScheduleAttendanceContext 
 export interface EnrolledStudentInfo {
   student_id: string;
   user_id: string;
-  student_code: string | null;
+  student_code?: string | null;
   full_name: string;
   avatar_url: string | null;
 }
