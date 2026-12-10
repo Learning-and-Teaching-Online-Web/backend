@@ -55,6 +55,7 @@ courseRoutes.patch(
   courseController.updateLessonSummary
 );
 courseRoutes.get('/:id/progress', verifyAuth, courseController.getProgress);
+courseRoutes.get('/:id/my-attendance', verifyAuth, courseController.getMyAttendance);
 courseRoutes.post(
   '/:id/lessons/:lessonId/progress',
   verifyAuth,

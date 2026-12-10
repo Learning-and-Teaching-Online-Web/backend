@@ -99,4 +99,19 @@ export interface OverrideAttendanceInput {
   tutorRole: string;
 }
 
+export interface StudentCourseScheduleAttendanceItem {
+  schedule_id: string;
+  status: AttendanceStatus;
+  first_joined_at: Date | null;
+  last_left_at: Date | null;
+  total_duration_seconds: number;
+  is_manual_override: boolean;
+  note: string | null;
+}
+
+export interface StudentCourseAttendanceResult {
+  course_id: string;
+  attendances: Record<string, StudentCourseScheduleAttendanceItem>;
+}
+
 

@@ -249,5 +249,41 @@ export const attendanceRepository = {
       }
     });
     return res.count;
+  },
+
+  async findCourseWithSchedulesByCourseId(courseId: string): Promise<{
+    course_id: string;
+    type: string;
+    schedules: Array<{ schedule_id: string; status: SessionStatus }>;
+  } | null> {
+    return await prisma.course.findUnique({
+      where: { course_id: courseId },
+      select: {
+        course_id: true,
+        type: true,
+        schedules: {
+          select: {
+            schedule_id: true,
+            status: true
+          },
+          orderBy: { start_time: 'asc' }
+        }
+      }
+    });
+  },
+
+  async findByStudentAndScheduleIds(
+    studentId: string,
+    scheduleIds: string[]
+  ): Promise<SessionAttendance[]> {
+    if (scheduleIds.length === 0) {
+      return [];
+    }
+    return await prisma.sessionAttendance.findMany({
+      where: {
+        student_id: studentId,
+        schedule_id: { in: scheduleIds }
+      }
+    });
   }
 };
