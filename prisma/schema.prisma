@@ -515,7 +515,13 @@ model CourseLesson {
   summary_model      String?             // Phiên bản mô hình AI đã dùng (VD: "gemini-2.5-flash")
   summary_updated_at DateTime?           @db.Timestamptz // Thời điểm cập nhật tóm tắt AI gần nhất
 
-  // 4. Timestamps
+  // 4. Content Moderation (Admin Approval)
+  approval_status  VerificationStatus @default(pending) // Trạng thái Admin kiểm duyệt nội dung video (pending | approved | rejected)
+  rejection_reason String?            // Lý do Admin từ chối nội dung video (nếu rejected)
+  reviewed_by      String?            @db.Uuid // User ID của Admin đã duyệt / từ chối
+  reviewed_at      DateTime?          @db.Timestamptz // Thời điểm Admin duyệt / từ chối gần nhất
+
+  // 5. Timestamps
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo bài học
   updated_at DateTime @default(now()) @db.Timestamptz // Thời điểm cập nhật bài học gần nhất
 
@@ -524,6 +530,8 @@ model CourseLesson {
   lesson_progress  LessonProgress[]
 
   @@index([course_id, order_index], map: "idx_lessons_course_order")
+  @@index([course_id, approval_status], map: "idx_lessons_course_approval")
+  @@index([approval_status], map: "idx_lessons_approval_status")
   @@map("course_lessons")
 }
 

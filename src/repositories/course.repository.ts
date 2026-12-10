@@ -1,34 +1,55 @@
-import { Prisma, type CourseLesson, type LessonSummaryStatus } from '@prisma/client';
+import { Prisma, type CourseLesson, type LessonSummaryStatus, type VerificationStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import type {
   LessonAiSummaryData,
+  LessonApprovalStatusType,
+  LessonVisibilityOptions,
   PublicCourseLessonView
 } from '../types/lessonSummary.types';
 
 /**
  * Loại bỏ `ai_summary` và `transcript` khỏi danh sách bài học trả về ở API public/listing,
- * chỉ giữ lại trạng thái và cờ `has_ai_summary` [BE-SUM-02].
+ * đồng thời áp dụng quy tắc ẩn bài chưa duyệt & che `video_url` khi người xem chưa có quyền [BE-SUM-02].
  */
 export function sanitizeCourseLessonsForListing(
-  lessons: Array<Partial<CourseLesson>> | undefined | null
+  lessons: Array<Partial<CourseLesson>> | undefined | null,
+  options?: LessonVisibilityOptions
 ): PublicCourseLessonView[] {
   if (!Array.isArray(lessons)) return [];
 
-  return lessons.map((lesson) => ({
-    lesson_id: lesson.lesson_id || '',
-    course_id: lesson.course_id || '',
-    title: lesson.title || '',
-    description: lesson.description ?? null,
-    video_url: lesson.video_url || '',
-    order_index: lesson.order_index ?? 1,
-    summary_status: lesson.summary_status ?? 'none',
-    has_ai_summary: Boolean(lesson.ai_summary),
-    summary_error: lesson.summary_error ?? null,
-    summary_model: lesson.summary_model ?? null,
-    summary_updated_at: lesson.summary_updated_at ?? null,
-    created_at: lesson.created_at ?? new Date(),
-    updated_at: lesson.updated_at ?? new Date()
-  }));
+  const includeUnapproved = options?.includeUnapproved ?? true;
+  const canViewApprovedVideoUrl = options?.canViewApprovedVideoUrl ?? true;
+  const canViewUnapprovedVideoUrl = options?.canViewUnapprovedVideoUrl ?? true;
+
+  return lessons
+    .filter((lesson) => {
+      const approvalStatus: LessonApprovalStatusType = lesson.approval_status ?? 'approved';
+      return includeUnapproved || approvalStatus === 'approved';
+    })
+    .map((lesson) => {
+      const approvalStatus: LessonApprovalStatusType = lesson.approval_status ?? 'approved';
+      const canViewVideoUrl =
+        approvalStatus === 'approved' ? canViewApprovedVideoUrl : canViewUnapprovedVideoUrl;
+
+      return {
+        lesson_id: lesson.lesson_id || '',
+        course_id: lesson.course_id || '',
+        title: lesson.title || '',
+        description: lesson.description ?? null,
+        video_url: canViewVideoUrl ? (lesson.video_url || '') : null,
+        order_index: lesson.order_index ?? 1,
+        approval_status: approvalStatus,
+        rejection_reason: canViewUnapprovedVideoUrl ? (lesson.rejection_reason ?? null) : null,
+        reviewed_at: lesson.reviewed_at ?? null,
+        summary_status: lesson.summary_status ?? 'none',
+        has_ai_summary: Boolean(lesson.ai_summary),
+        summary_error: lesson.summary_error ?? null,
+        summary_model: lesson.summary_model ?? null,
+        summary_updated_at: lesson.summary_updated_at ?? null,
+        created_at: lesson.created_at ?? new Date(),
+        updated_at: lesson.updated_at ?? new Date()
+      };
+    });
 }
 
 function formatCourseUser(course: any) {
@@ -117,6 +138,15 @@ export const courseRepository = {
           status: 'active'
         }
       };
+      whereClause.AND = [
+        ...(Array.isArray(whereClause.AND) ? whereClause.AND : []),
+        {
+          OR: [
+            { type: { not: 'video' } },
+            { lessons: { some: { approval_status: 'approved' } } }
+          ]
+        }
+      ];
     }
     if (filters.search) {
       whereClause.OR = [
@@ -162,12 +192,24 @@ export const courseRepository = {
       (prisma.course as any).count({ where: whereClause })
     ]);
 
+    const lessonVisibility: LessonVisibilityOptions = filters.is_public_api
+      ? {
+          includeUnapproved: false,
+          canViewApprovedVideoUrl: false,
+          canViewUnapprovedVideoUrl: false
+        }
+      : {
+          includeUnapproved: true,
+          canViewApprovedVideoUrl: true,
+          canViewUnapprovedVideoUrl: true
+        };
+
     const mappedData = data.map((course: any) => {
       const formatted = formatCourseUser(course);
       const uniqueStudents = new Set(formatted.bookings?.map((b: any) => b.student_id));
       return {
         ...formatted,
-        lessons: sanitizeCourseLessonsForListing(formatted.lessons),
+        lessons: sanitizeCourseLessonsForListing(formatted.lessons, lessonVisibility),
         price: Number(formatted.price),
         studentsCount: uniqueStudents.size
       };
@@ -252,6 +294,7 @@ export const courseRepository = {
     description?: string;
     video_url: string;
     order_index?: number;
+    approval_status?: VerificationStatus;
     summary_status?: LessonSummaryStatus;
     summary_error?: string | null;
   }) {
@@ -266,6 +309,7 @@ export const courseRepository = {
         description: lessonData.description || null,
         video_url: lessonData.video_url,
         order_index: lessonData.order_index || count + 1,
+        ...(lessonData.approval_status ? { approval_status: lessonData.approval_status } : {}),
         ...(lessonData.summary_status ? { summary_status: lessonData.summary_status } : {}),
         ...(lessonData.summary_error !== undefined
           ? { summary_error: lessonData.summary_error }
@@ -274,12 +318,18 @@ export const courseRepository = {
     });
   },
 
-  async getLessonsByCourseId(courseId: string) {
+  async getLessonsByCourseId(courseId: string, options?: LessonVisibilityOptions) {
     const lessons = await prisma.courseLesson.findMany({
       where: { course_id: courseId },
       orderBy: { order_index: 'asc' }
     });
-    return sanitizeCourseLessonsForListing(lessons);
+    return sanitizeCourseLessonsForListing(lessons, options);
+  },
+
+  async countApprovedLessons(courseId: string): Promise<number> {
+    return await prisma.courseLesson.count({
+      where: { course_id: courseId, approval_status: 'approved' }
+    });
   },
 
   async findLessonById(lessonId: string): Promise<CourseLesson | null> {
@@ -295,13 +345,58 @@ export const courseRepository = {
       description?: string;
       video_url?: string;
       order_index?: number;
+      approval_status?: VerificationStatus;
+      rejection_reason?: string | null;
+      reviewed_by?: string | null;
+      reviewed_at?: Date | null;
       summary_status?: LessonSummaryStatus;
+      ai_summary?: LessonAiSummaryData | null;
+      transcript?: string | null;
       summary_error?: string | null;
+      summary_model?: string | null;
+      summary_updated_at?: Date | null;
     }
   ) {
+    const updatePayload: Prisma.CourseLessonUpdateInput = {
+      updated_at: new Date(),
+      ...(lessonData.title !== undefined ? { title: lessonData.title } : {}),
+      ...(lessonData.description !== undefined ? { description: lessonData.description } : {}),
+      ...(lessonData.video_url !== undefined ? { video_url: lessonData.video_url } : {}),
+      ...(lessonData.order_index !== undefined ? { order_index: lessonData.order_index } : {}),
+      ...(lessonData.approval_status !== undefined
+        ? { approval_status: lessonData.approval_status }
+        : {}),
+      ...(lessonData.rejection_reason !== undefined
+        ? { rejection_reason: lessonData.rejection_reason }
+        : {}),
+      ...(lessonData.reviewed_by !== undefined ? { reviewed_by: lessonData.reviewed_by } : {}),
+      ...(lessonData.reviewed_at !== undefined ? { reviewed_at: lessonData.reviewed_at } : {}),
+      ...(lessonData.summary_status !== undefined
+        ? { summary_status: lessonData.summary_status }
+        : {}),
+      ...(lessonData.summary_error !== undefined
+        ? { summary_error: lessonData.summary_error }
+        : {}),
+      ...(lessonData.summary_model !== undefined
+        ? { summary_model: lessonData.summary_model }
+        : {}),
+      ...(lessonData.summary_updated_at !== undefined
+        ? { summary_updated_at: lessonData.summary_updated_at }
+        : {}),
+      ...(lessonData.transcript !== undefined ? { transcript: lessonData.transcript } : {}),
+      ...(lessonData.ai_summary !== undefined
+        ? {
+            ai_summary:
+              lessonData.ai_summary === null
+                ? Prisma.JsonNull
+                : (lessonData.ai_summary as unknown as Prisma.InputJsonValue)
+          }
+        : {})
+    };
+
     return await prisma.courseLesson.update({
       where: { lesson_id: lessonId },
-      data: lessonData
+      data: updatePayload
     });
   },
 

@@ -25,9 +25,11 @@ adminRoutes.patch('/tutors/:tutorId/verify', adminController.updateTutorVerifica
 adminRoutes.get('/tutors/:tutorId/certificates', adminController.getTutorCertificates);
 adminRoutes.patch('/certificates/:certId/verify', adminController.updateCertificateStatus);
 
-// 4. Course Moderation
+// 4. Course & Video Lesson Moderation
 adminRoutes.get('/courses', adminController.getCourses);
 adminRoutes.patch('/courses/:courseId/status', adminController.updateCourseStatus);
+adminRoutes.get('/lessons', adminController.getVideoLessons);
+adminRoutes.patch('/lessons/:lessonId/review', adminController.reviewLesson);
 
 // 5. Payment & Payouts management
 adminRoutes.get('/transactions', adminController.getTransactions);

@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
+import { sanitizeCourseLessonsForListing } from './course.repository';
 
 function formatUserWithProfile(user: any) {
   if (!user) return user;
@@ -269,7 +270,7 @@ export const adminRepository = {
     if (filters.search) {
       whereClause.OR = [
         { title: { contains: filters.search, mode: 'insensitive' } },
-        { subject: { contains: filters.search, mode: 'insensitive' } }
+        { subject_relation: { name: { contains: filters.search, mode: 'insensitive' } } }
       ];
     }
 
@@ -277,6 +278,12 @@ export const adminRepository = {
       prisma.course.findMany({
         where: whereClause,
         include: {
+          subject_relation: {
+            select: { name: true }
+          },
+          lessons: {
+            orderBy: { order_index: 'asc' }
+          },
           documents: {
             orderBy: { created_at: 'asc' }
           },
@@ -302,7 +309,15 @@ export const adminRepository = {
         c.tutor.user.full_name = c.tutor.full_name || '';
         c.tutor.user.avatar_url = c.tutor.avatar_url || null;
       }
-      return c;
+      return {
+        ...c,
+        subject: c.subject_relation?.name || 'Môn học',
+        lessons: sanitizeCourseLessonsForListing(c.lessons, {
+          includeUnapproved: true,
+          canViewApprovedVideoUrl: true,
+          canViewUnapprovedVideoUrl: true
+        })
+      };
     });
 
     return { courses: mappedCourses, total };
@@ -312,6 +327,141 @@ export const adminRepository = {
     return await prisma.course.update({
       where: { course_id: courseId },
       data: { status }
+    });
+  },
+
+  async getVideoLessons(filters: {
+    approvalStatus?: string;
+    courseId?: string;
+    search?: string;
+    page: number;
+    limit: number;
+  }) {
+    const page = filters.page || 1;
+    const limit = filters.limit || 10;
+    const skip = (page - 1) * limit;
+
+    const baseCourseWhere = {
+      type: 'video' as const,
+      status: { not: 'archived' as const }
+    };
+
+    const whereClause: any = {
+      course: baseCourseWhere
+    };
+
+    if (
+      filters.approvalStatus &&
+      ['pending', 'approved', 'rejected'].includes(filters.approvalStatus)
+    ) {
+      whereClause.approval_status = filters.approvalStatus as VerificationStatus;
+    }
+
+    if (filters.courseId) {
+      whereClause.course_id = filters.courseId;
+    }
+
+    if (filters.search) {
+      whereClause.OR = [
+        { title: { contains: filters.search, mode: 'insensitive' } },
+        { course: { title: { contains: filters.search, mode: 'insensitive' } } },
+        { course: { tutor: { full_name: { contains: filters.search, mode: 'insensitive' } } } }
+      ];
+    }
+
+    const [lessons, total, statusGroups] = await Promise.all([
+      prisma.courseLesson.findMany({
+        where: whereClause,
+        include: {
+          course: {
+            select: {
+              course_id: true,
+              title: true,
+              status: true,
+              price: true,
+              subject_relation: { select: { name: true } },
+              tutor: {
+                select: {
+                  tutor_id: true,
+                  full_name: true,
+                  verified_status: true,
+                  user: { select: { email: true } }
+                }
+              }
+            }
+          }
+        },
+        orderBy: [{ created_at: 'desc' }],
+        skip,
+        take: limit
+      }),
+      prisma.courseLesson.count({ where: whereClause }),
+      prisma.courseLesson.groupBy({
+        by: ['approval_status'],
+        where: { course: baseCourseWhere },
+        _count: { lesson_id: true }
+      })
+    ]);
+
+    const counts = { pending: 0, approved: 0, rejected: 0 };
+    for (const row of statusGroups) {
+      if (row.approval_status === 'pending') counts.pending = row._count.lesson_id;
+      if (row.approval_status === 'approved') counts.approved = row._count.lesson_id;
+      if (row.approval_status === 'rejected') counts.rejected = row._count.lesson_id;
+    }
+
+    const mappedLessons = lessons.map((l: any) => ({
+      lesson_id: l.lesson_id,
+      course_id: l.course_id,
+      title: l.title,
+      description: l.description,
+      video_url: l.video_url,
+      order_index: l.order_index,
+      approval_status: l.approval_status,
+      rejection_reason: l.rejection_reason,
+      reviewed_by: l.reviewed_by,
+      reviewed_at: l.reviewed_at,
+      summary_status: l.summary_status,
+      has_ai_summary: Boolean(l.ai_summary),
+      ai_summary: l.ai_summary ?? null,
+      created_at: l.created_at,
+      updated_at: l.updated_at,
+      course: l.course
+        ? {
+            course_id: l.course.course_id,
+            title: l.course.title,
+            status: l.course.status,
+            price: Number(l.course.price),
+            subject: l.course.subject_relation?.name || 'Môn học',
+            tutor_name:
+              l.course.tutor?.full_name ||
+              l.course.tutor?.user?.email?.split('@')[0] ||
+              'Gia sư',
+            tutor_email: l.course.tutor?.user?.email || ''
+          }
+        : null
+    }));
+
+    return { lessons: mappedLessons, total, counts };
+  },
+
+  async reviewLesson(
+    lessonId: string,
+    payload: {
+      approvalStatus: VerificationStatus;
+      rejectionReason: string | null;
+      adminId?: string;
+    }
+  ) {
+    return await prisma.courseLesson.update({
+      where: { lesson_id: lessonId },
+      data: {
+        approval_status: payload.approvalStatus,
+        rejection_reason: payload.rejectionReason,
+        reviewed_by: payload.adminId || null,
+        reviewed_at: new Date(),
+        updated_at: new Date()
+      }
     });
   },
 

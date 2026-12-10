@@ -72,6 +72,19 @@ export const bookingService = {
       throw new Error('Không tìm thấy khóa học này');
     }
 
+    if (course.status !== 'published') {
+      throw new Error('Khóa học này hiện chưa mở bán công khai để đăng ký');
+    }
+
+    if (course.type === 'video') {
+      const approvedCount = Array.isArray(course.lessons)
+        ? course.lessons.filter((l: any) => (l.approval_status ?? 'approved') === 'approved').length
+        : 0;
+      if (approvedCount === 0) {
+        throw new Error('Khóa học Video này chưa có bài giảng nào được Admin phê duyệt để mở bán');
+      }
+    }
+
     let finalScheduleId = scheduleId || null;
 
     // 3. Resolve and validate schedule if passed
@@ -305,6 +318,18 @@ export const bookingService = {
 
     if (booking.status === 'cancelled') {
       throw new Error('Đơn đăng ký đã bị hủy, không thể tiến hành thanh toán.');
+    }
+
+    if (booking.course.type === 'video') {
+      const approvedLessonsCount = await prisma.courseLesson.count({
+        where: {
+          course_id: booking.course_id,
+          approval_status: 'approved'
+        }
+      });
+      if (booking.course.status !== 'published' || approvedLessonsCount === 0) {
+        throw new Error('Khóa học Video hiện chưa mở bán hoặc chưa có bài giảng được Admin phê duyệt.');
+      }
     }
 
     const totalAmount = Number(booking.total_amount);

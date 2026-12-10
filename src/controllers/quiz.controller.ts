@@ -360,6 +360,19 @@ export const quizController = {
           return;
         }
 
+        if (
+          userRole !== 'admin' &&
+          userRole !== 'tutor' &&
+          matchedLesson.approval_status &&
+          matchedLesson.approval_status !== 'approved'
+        ) {
+          res.status(403).json({
+            success: false,
+            error: 'Bài giảng video này chưa được Admin phê duyệt nên chưa thể luyện tập Quiz.'
+          });
+          return;
+        }
+
         lessonSummaryContext = buildLessonQuizContext(matchedLesson);
       }
 
