@@ -38,6 +38,37 @@ export interface SanitizedExamQuizPayload {
   }>;
 }
 
+export interface TeacherPreviewExamQuizPayload {
+  quiz_id: string;
+  course_id: string;
+  lesson_id: string | null;
+  title: string;
+  description: string | null;
+  time_limit_minutes: number | null;
+  max_attempts: number;
+  passing_score: number | null;
+  status: string;
+  generated_by_ai: boolean;
+  questions: Array<{
+    question_id: string;
+    quiz_id: string;
+    question_text: string;
+    question_type: string;
+    explanation: string | null;
+    points: number;
+    order_index: number;
+    options: Array<{
+      option_id: string;
+      question_id: string;
+      content: string;
+      is_correct: boolean;
+      order_index: number;
+    }>;
+  }>;
+}
+
+export type LessonQuizViewPayload = SanitizedExamQuizPayload | TeacherPreviewExamQuizPayload;
+
 const inFlightLessonQuizGen = new Map<string, Promise<SavedQuizWithQuestions>>();
 
 export function buildLessonQuizContext(lesson: QuizLessonContextRecord): string {
@@ -63,6 +94,39 @@ export function buildLessonQuizContext(lesson: QuizLessonContextRecord): string 
   }
 
   return parts.join('\n\n');
+}
+
+export function toTeacherPreviewQuizPayload(
+  quiz: SavedQuizWithQuestions
+): TeacherPreviewExamQuizPayload {
+  return {
+    quiz_id: quiz.quiz_id,
+    course_id: quiz.course_id,
+    lesson_id: quiz.lesson_id ?? null,
+    title: quiz.title,
+    description: quiz.description,
+    time_limit_minutes: quiz.time_limit_minutes,
+    max_attempts: quiz.max_attempts,
+    passing_score: quiz.passing_score,
+    status: quiz.status,
+    generated_by_ai: quiz.generated_by_ai,
+    questions: quiz.questions.map((question) => ({
+      question_id: question.question_id,
+      quiz_id: question.quiz_id,
+      question_text: question.question_text,
+      question_type: question.question_type,
+      explanation: question.explanation ?? null,
+      points: question.points,
+      order_index: question.order_index,
+      options: question.options.map((option) => ({
+        option_id: option.option_id,
+        question_id: option.question_id,
+        content: option.content,
+        is_correct: option.is_correct,
+        order_index: option.order_index
+      }))
+    }))
+  };
 }
 
 export function toStudentExamQuizPayload(quiz: SavedQuizWithQuestions): SanitizedExamQuizPayload {
@@ -173,7 +237,7 @@ export const sharedLessonQuizService = {
     lessonId: string,
     userId: string,
     userRole: string | undefined
-  ): Promise<{ quiz: SanitizedExamQuizPayload; reused: boolean }> {
+  ): Promise<{ quiz: LessonQuizViewPayload; reused: boolean }> {
     const lesson = await quizRepository.findLessonWithCourseForQuiz(lessonId);
     if (!lesson) {
       throw new QuizServiceError('Không tìm thấy bài giảng này', 404);
@@ -182,9 +246,9 @@ export const sharedLessonQuizService = {
     const { courseService } = await import('./course.service');
     await courseService.verifyCourseAccessForUser(userId, userRole, lesson.course_id);
 
+    const isTutorOrAdmin = userRole === 'admin' || userRole === 'tutor';
     if (
-      userRole !== 'admin' &&
-      userRole !== 'tutor' &&
+      !isTutorOrAdmin &&
       lesson.approval_status &&
       lesson.approval_status !== 'approved'
     ) {
@@ -194,17 +258,20 @@ export const sharedLessonQuizService = {
       );
     }
 
+    const formatPayload = (quiz: SavedQuizWithQuestions): LessonQuizViewPayload =>
+      isTutorOrAdmin ? toTeacherPreviewQuizPayload(quiz) : toStudentExamQuizPayload(quiz);
+
     const existing = await quizRepository.findPublishedQuizByLessonId(lesson.lesson_id);
     if (existing) {
       return {
-        quiz: toStudentExamQuizPayload(existing),
+        quiz: formatPayload(existing),
         reused: true
       };
     }
 
     const created = await runDeduplicatedLessonQuizGeneration(lesson);
     return {
-      quiz: toStudentExamQuizPayload(created),
+      quiz: formatPayload(created),
       reused: false
     };
   },
@@ -214,7 +281,7 @@ export const sharedLessonQuizService = {
     userId: string,
     userRole: string | undefined,
     options?: { numQuestions?: number; difficulty?: QuizDifficulty; passingScore?: number }
-  ): Promise<{ quiz: SanitizedExamQuizPayload }> {
+  ): Promise<{ quiz: TeacherPreviewExamQuizPayload }> {
     const lesson = await quizRepository.findLessonWithCourseForQuiz(lessonId);
     if (!lesson) {
       throw new QuizServiceError('Không tìm thấy bài giảng này', 404);
@@ -244,7 +311,7 @@ export const sharedLessonQuizService = {
     await quizRepository.archiveQuizzesByLessonId(lesson.lesson_id);
     const created = await generateAndSaveSharedQuiz(lesson, options);
     return {
-      quiz: toStudentExamQuizPayload(created)
+      quiz: toTeacherPreviewQuizPayload(created)
     };
   },
 

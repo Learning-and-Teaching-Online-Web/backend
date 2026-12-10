@@ -103,16 +103,27 @@ describe('sharedLessonQuizService & lesson completion on submitQuiz', () => {
     vi.mocked(courseService.verifyCourseAccessForUser).mockResolvedValue({} as never);
     vi.mocked(quizRepository.findPublishedQuizByLessonId).mockResolvedValue(makeSavedQuiz());
 
-    const result = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
+    const studentView = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
       'lesson-1',
       'user-student-1',
       'student'
     );
 
-    expect(result.reused).toBe(true);
-    expect(result.quiz.quiz_id).toBe('quiz-shared-1');
-    expect((result.quiz.questions[0].options[0] as { is_correct?: boolean }).is_correct).toBeUndefined();
+    expect(studentView.reused).toBe(true);
+    expect(studentView.quiz.quiz_id).toBe('quiz-shared-1');
+    expect((studentView.quiz.questions[0].options[0] as { is_correct?: boolean }).is_correct).toBeUndefined();
     expect(aiService.generateQuizRawJson).not.toHaveBeenCalled();
+
+    const tutorView = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
+      'lesson-1',
+      'user-tutor-1',
+      'tutor'
+    );
+    expect(tutorView.reused).toBe(true);
+    expect((tutorView.quiz.questions[0].options[0] as { is_correct?: boolean }).is_correct).toBe(true);
+    expect((tutorView.quiz.questions[0] as { explanation?: string | null }).explanation).toBe(
+      'Giải thích đáp án đúng'
+    );
   });
 
   it('tự sinh 1 đề Quiz chung khi bài đã approved nhưng chưa có đề và chặn bài chưa duyệt', async () => {
@@ -268,3 +279,4 @@ describe('sharedLessonQuizService & lesson completion on submitQuiz', () => {
     });
   });
 });
+
