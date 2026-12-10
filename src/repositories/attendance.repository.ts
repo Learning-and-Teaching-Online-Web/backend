@@ -22,6 +22,7 @@ export interface ScheduleAttendanceWithCourse extends ScheduleAttendanceContext 
 export interface EnrolledStudentInfo {
   student_id: string;
   user_id: string;
+  student_code?: string | null;
   full_name: string;
   avatar_url: string | null;
 }
@@ -102,12 +103,13 @@ export const attendanceRepository = {
     });
   },
 
-  async findStudentProfileByUserId(userId: string): Promise<{ student_id: string; user_id: string; full_name: string; avatar_url: string | null } | null> {
+  async findStudentProfileByUserId(userId: string): Promise<{ student_id: string; user_id: string; student_code: string | null; full_name: string; avatar_url: string | null } | null> {
     return await prisma.studentProfile.findUnique({
       where: { user_id: userId },
       select: {
         student_id: true,
         user_id: true,
+        student_code: true,
         full_name: true,
         avatar_url: true
       }
@@ -143,6 +145,7 @@ export const attendanceRepository = {
           select: {
             student_id: true,
             user_id: true,
+            student_code: true,
             full_name: true,
             avatar_url: true,
             user: {
@@ -166,6 +169,7 @@ export const attendanceRepository = {
       uniqueStudents.set(st.student_id, {
         student_id: st.student_id,
         user_id: st.user_id,
+        student_code: st.student_code ?? null,
         full_name: st.full_name || st.user?.email || 'Học viên',
         avatar_url: st.avatar_url ?? null
       });

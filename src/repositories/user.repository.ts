@@ -39,6 +39,7 @@ export const userRepository = {
       avatar_url: profile?.avatar_url || null,
       date_of_birth: profile?.date_of_birth || null,
       gender: profile?.gender || null,
+      student_code: user.student_profile?.student_code || null,
       cccd: user.admin_profile?.cccd || null,
       position: user.admin_profile?.position || null
     };
@@ -163,8 +164,10 @@ export const userRepository = {
       avatar_url: profile?.avatar_url || null,
       date_of_birth: profile?.date_of_birth || null,
       gender: profile?.gender || null,
+      student_code: user.student_profile?.student_code || null,
       position: user.admin_profile?.position || null,
       metadata: user.student_profile ? {
+        student_code: user.student_profile.student_code || null,
         address_detail: user.student_profile.address_detail,
         province: user.student_profile.province,
         district: user.student_profile.district,

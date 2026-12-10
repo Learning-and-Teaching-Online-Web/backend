@@ -61,6 +61,7 @@ export interface AttendanceTrackingResult {
 
 export interface StudentAttendanceDetailItem extends Omit<AttendanceTrackingResult, 'attendance_id'> {
   attendance_id: string | null;
+  student_code: string | null;
   student_name: string;
   student_avatar: string | null;
   marked_by_tutor_id: string | null;

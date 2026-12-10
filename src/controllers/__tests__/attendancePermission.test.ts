@@ -97,18 +97,21 @@ const OTHER_TUTOR_ID = 'tutor-other-002';
 const STUDENT_1: EnrolledStudentInfo = {
   student_id: 'student-1',
   user_id: 'user-student-1',
+  student_code: 'HV100001',
   full_name: 'Nguyễn Văn A',
   avatar_url: null
 };
 const STUDENT_2: EnrolledStudentInfo = {
   student_id: 'student-2',
   user_id: 'user-student-2',
+  student_code: 'HV100002',
   full_name: 'Trần Thị B',
   avatar_url: null
 };
 const STUDENT_3: EnrolledStudentInfo = {
   student_id: 'student-3',
   user_id: 'user-student-3',
+  student_code: 'HV100003',
   full_name: 'Lê Văn C',
   avatar_url: null
 };
@@ -380,6 +383,7 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
     vi.mocked(attendanceRepository.findStudentProfileByUserId).mockResolvedValue({
       student_id: STUDENT_1.student_id,
       user_id: STUDENT_1.user_id,
+      student_code: STUDENT_1.student_code ?? null,
       full_name: STUDENT_1.full_name,
       avatar_url: null
     });
@@ -405,6 +409,7 @@ describe('Attendance Review, Finalize & Ownership Security [BE-ATT-02]', () => {
     vi.mocked(attendanceRepository.findStudentProfileByUserId).mockResolvedValue({
       student_id: 'outsider-student-id',
       user_id: 'user-outsider',
+      student_code: null,
       full_name: 'Người Ngoài',
       avatar_url: null
     });

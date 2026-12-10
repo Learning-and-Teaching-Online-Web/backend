@@ -94,6 +94,7 @@ export const tutorRepository = {
           include: {
             student: {
               select: {
+                student_code: true,
                 full_name: true,
                 avatar_url: true
               }
@@ -106,6 +107,7 @@ export const tutorRepository = {
           include: {
             student: {
               select: {
+                student_code: true,
                 full_name: true,
                 avatar_url: true
               }
@@ -223,6 +225,7 @@ export const tutorRepository = {
       if (b.student?.user) {
         b.student.user.full_name = b.student.full_name || '';
         b.student.user.avatar_url = b.student.avatar_url || null;
+        b.student.user.student_code = b.student.student_code || null;
       }
       return b;
     });
@@ -326,6 +329,7 @@ export const tutorRepository = {
       if (r.student?.user) {
         r.student.user.full_name = r.student.full_name || '';
         r.student.user.avatar_url = r.student.avatar_url || null;
+        r.student.user.student_code = r.student.student_code || null;
       }
       return r;
     });
@@ -685,6 +689,8 @@ export const tutorRepository = {
               include: {
                 student: {
                   select: {
+                    student_id: true,
+                    student_code: true,
                     full_name: true,
                     user: {
                       select: { email: true }
@@ -711,6 +717,18 @@ export const tutorRepository = {
           )
         )
       );
+      const uniqueStudentDetails = new Map<string, { student_code: string | null; full_name: string }>();
+      for (const b of activeBookings) {
+        const st = b.student;
+        if (!st) continue;
+        const key: string = st.student_id || st.student_code || st.user?.email || st.full_name || 'student';
+        if (!uniqueStudentDetails.has(key)) {
+          uniqueStudentDetails.set(key, {
+            student_code: st.student_code ?? null,
+            full_name: st.full_name || st.user?.email || 'Học viên'
+          });
+        }
+      }
 
       return {
         session_id: s.schedule_id,
@@ -726,6 +744,7 @@ export const tutorRepository = {
         booked_count: s.booked_count ?? activeBookings.length,
         max_slot: s.max_slot ?? 1,
         students,
+        student_details: Array.from(uniqueStudentDetails.values()),
         student_name: students.length > 0 ? students.join(', ') : 'Chưa có học viên'
       };
     });
