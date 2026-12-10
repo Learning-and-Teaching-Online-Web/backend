@@ -97,6 +97,7 @@ describe('Policy Public/Admin API & agreed_terms validation [BE-POL-02]', () => 
       student_fault_penalty_percent: DEFAULT_POLICY_SETTINGS.studentFaultPenaltyPercent,
       tutor_fault_penalty_percent: DEFAULT_POLICY_SETTINGS.tutorFaultPenaltyPercent,
       attendance_late_grace_minutes: DEFAULT_POLICY_SETTINGS.attendanceLateGraceMinutes,
+      allow_online_video_refund: DEFAULT_POLICY_SETTINGS.allowOnlineVideoRefund,
     });
     expect(data).not.toHaveProperty('config_key');
     expect(data).not.toHaveProperty('description');
@@ -133,9 +134,11 @@ describe('Policy Public/Admin API & agreed_terms validation [BE-POL-02]', () => 
     expect(statusMock).toHaveBeenCalledWith(200);
     const data = jsonMock.mock.calls[0][0].data;
     expect(data.settings.commission_rate_percent).toBe(35);
+    expect(data.settings.allow_online_video_refund).toBe(false);
     expect(data.defaults.platform_fee_percent).toBe(10);
-    expect(data.constraints.escrow_payment_deadline_hours).toMatchObject({ min: 1, max: 720 });
-    expect(data.constraints.refund_window_days).toMatchObject({ min: 0, max: 90 });
+    expect(data.constraints.escrow_payment_deadline_hours).toMatchObject({ min: 1, max: 168 });
+    expect(data.constraints.refund_window_days).toMatchObject({ min: 1, max: 30 });
+    expect(data.constraints.allow_online_video_refund).toMatchObject({ kind: 'boolean' });
   });
 
   it('5. PUT /api/admin/policies hợp lệ -> upsert đúng key, xóa cache và gọi scheduleStaticDocsReindex 1 lần', async () => {

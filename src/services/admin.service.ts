@@ -11,6 +11,8 @@ import {
   isValidPolicyValue,
   toSnakePolicySettings,
   updatePolicySettings,
+  type NumericPolicyField,
+  type PolicyConstraintMeta,
   type PolicySettings,
   type SnakePolicySettings,
 } from './systemConfig.service';
@@ -260,7 +262,7 @@ export const adminService = {
         const field = SNAKE_TO_POLICY_FIELD[snakeKey];
         return [snakeKey, POLICY_FIELD_LIMITS[field]];
       }),
-    ) as Record<keyof SnakePolicySettings, { min: number; max: number; label: string }>;
+    ) as Record<keyof SnakePolicySettings, PolicyConstraintMeta>;
 
     return {
       settings: toSnakePolicySettings(settings),
@@ -296,14 +298,24 @@ export const adminService = {
       const limit = POLICY_FIELD_LIMITS[field];
       const value = body[key];
 
-      if (typeof value !== 'number' || !isValidPolicyValue(field, value)) {
+      if (limit.kind === 'boolean') {
+        if (typeof value !== 'boolean') {
+          errors.push(`Tham số "${snakeKey}" (${limit.label}) phải là giá trị boolean (true/false).`);
+          continue;
+        }
+        patch.allowOnlineVideoRefund = value;
+        continue;
+      }
+
+      const numericField = field as NumericPolicyField;
+      if (typeof value !== 'number' || !isValidPolicyValue(numericField, value)) {
         errors.push(
           `Tham số "${snakeKey}" (${limit.label}) phải là số trong khoảng ${limit.min} đến ${limit.max}.`,
         );
         continue;
       }
 
-      patch[field] = value;
+      patch[numericField] = value;
     }
 
     if (errors.length > 0) {

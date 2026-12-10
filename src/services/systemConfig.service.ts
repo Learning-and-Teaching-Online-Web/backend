@@ -110,19 +110,26 @@ const POLICY_FIELD_META: Record<PolicyField, PolicyFieldMeta> = {
   },
 };
 
+export interface PolicyConstraintMeta {
+  kind: 'number' | 'boolean';
+  min?: number;
+  max?: number;
+  label: string;
+}
+
 export const POLICY_FIELDS = Object.keys(POLICY_FIELD_META) as PolicyField[];
-export const POLICY_FIELD_LIMITS: Readonly<
-  Record<PolicyField, { min: number; max: number; label: string }>
-> = Object.fromEntries(
-  POLICY_FIELDS.map((field) => [
-    field,
-    {
-      min: POLICY_FIELD_META[field].min,
-      max: POLICY_FIELD_META[field].max,
-      label: POLICY_FIELD_META[field].label,
-    },
-  ]),
-) as Record<PolicyField, { min: number; max: number; label: string }>;
+export const POLICY_FIELD_LIMITS: Readonly<Record<PolicyField, PolicyConstraintMeta>> =
+  Object.fromEntries(
+    POLICY_FIELDS.map((field) => {
+      const meta = POLICY_FIELD_META[field];
+      return [
+        field,
+        meta.kind === 'number'
+          ? { kind: 'number', min: meta.min, max: meta.max, label: meta.label }
+          : { kind: 'boolean', label: meta.label },
+      ];
+    }),
+  ) as Record<PolicyField, PolicyConstraintMeta>;
 
 const ALL_POLICY_KEYS = POLICY_FIELDS.map((field) => POLICY_FIELD_META[field].key);
 const KEY_TO_FIELD = new Map<string, PolicyField>(
@@ -234,7 +241,7 @@ export function invalidatePolicyCache(): void {
 }
 
 export function computePolicyVersion(settings: PolicySettings): string {
-  const ordered: Record<string, number> = {};
+  const ordered: Record<string, number | boolean> = {};
   for (const field of [...POLICY_FIELDS].sort()) {
     ordered[field] = settings[field];
   }
@@ -416,6 +423,7 @@ export interface SnakePolicySettings {
   student_fault_penalty_percent: number;
   tutor_fault_penalty_percent: number;
   attendance_late_grace_minutes: number;
+  allow_online_video_refund: boolean;
 }
 
 export const SNAKE_TO_POLICY_FIELD: Readonly<Record<keyof SnakePolicySettings, PolicyField>> = {
@@ -426,6 +434,7 @@ export const SNAKE_TO_POLICY_FIELD: Readonly<Record<keyof SnakePolicySettings, P
   student_fault_penalty_percent: 'studentFaultPenaltyPercent',
   tutor_fault_penalty_percent: 'tutorFaultPenaltyPercent',
   attendance_late_grace_minutes: 'attendanceLateGraceMinutes',
+  allow_online_video_refund: 'allowOnlineVideoRefund',
 };
 
 export function toSnakePolicySettings(settings: PolicySettings): SnakePolicySettings {
@@ -437,5 +446,6 @@ export function toSnakePolicySettings(settings: PolicySettings): SnakePolicySett
     student_fault_penalty_percent: settings.studentFaultPenaltyPercent,
     tutor_fault_penalty_percent: settings.tutorFaultPenaltyPercent,
     attendance_late_grace_minutes: settings.attendanceLateGraceMinutes,
+    allow_online_video_refund: settings.allowOnlineVideoRefund,
   };
 }
