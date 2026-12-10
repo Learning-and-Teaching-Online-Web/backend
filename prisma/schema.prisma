@@ -541,13 +541,19 @@ model CourseLesson {
 // Mô tả: Lưu trạng thái hoàn thành từng bài giảng video của học viên (Option 1: đánh dấu hoàn thành).
 // ================================================================
 model LessonProgress {
-  progress_id  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  student_id   String    @db.Uuid
-  lesson_id    String    @db.Uuid
-  is_completed Boolean   @default(true)
-  completed_at DateTime? @default(now()) @db.Timestamptz
-  created_at   DateTime  @default(now()) @db.Timestamptz
-  updated_at   DateTime  @default(now()) @db.Timestamptz
+  progress_id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  student_id             String    @db.Uuid
+  lesson_id              String    @db.Uuid
+  watched_seconds        Int       @default(0)
+  video_duration_seconds Int       @default(0)
+  video_progress_percent Float     @default(0)
+  video_qualified        Boolean   @default(false)
+  quiz_passed            Boolean   @default(false)
+  passed_attempt_id      String?   @db.Uuid
+  is_completed           Boolean   @default(false)
+  completed_at           DateTime? @db.Timestamptz
+  created_at             DateTime  @default(now()) @db.Timestamptz
+  updated_at             DateTime  @default(now()) @db.Timestamptz
 
   student StudentProfile @relation(fields: [student_id], references: [student_id], onDelete: Cascade)
   lesson  CourseLesson   @relation(fields: [lesson_id], references: [lesson_id], onDelete: Cascade)
