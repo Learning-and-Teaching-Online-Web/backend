@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import { AdminPosition, GradeLevel } from '@prisma/client';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
@@ -72,22 +73,25 @@ export const userRepository = {
 
 
     if (role === 'student') {
-      await (prisma.studentProfile as any).upsert({
-        where: { user_id: user.user_id },
-        update: {
-          full_name: data.full_name,
-          phone: data.phone,
-          gender: data.gender,
-          date_of_birth: data.date_of_birth
-        },
-        create: {
-          user_id: user.user_id,
-          full_name: data.full_name,
-          phone: data.phone,
-          gender: data.gender,
-          date_of_birth: data.date_of_birth
-        }
-      });
+      await withUniqueStudentCodeRetry((studentCode) =>
+        (prisma.studentProfile as any).upsert({
+          where: { user_id: user.user_id },
+          update: {
+            full_name: data.full_name,
+            phone: data.phone,
+            gender: data.gender,
+            date_of_birth: data.date_of_birth
+          },
+          create: {
+            user_id: user.user_id,
+            student_code: studentCode,
+            full_name: data.full_name,
+            phone: data.phone,
+            gender: data.gender,
+            date_of_birth: data.date_of_birth
+          }
+        })
+      );
     } else if (role === 'tutor') {
       const generatedCode = `GS${Math.floor(1000 + Math.random() * 9000)}`;
       await (prisma.tutorProfile as any).upsert({
@@ -204,17 +208,20 @@ export const userRepository = {
       }
 
       if (Object.keys(profileUpdate).length > 0) {
-        await (prisma.studentProfile as any).upsert({
-          where: { user_id: userId },
-          update: profileUpdate,
-          create: {
-            user_id: userId,
-            full_name: full_name || '',
-            phone,
-            avatar_url,
-            ...profileUpdate
-          }
-        });
+        await withUniqueStudentCodeRetry((studentCode) =>
+          (prisma.studentProfile as any).upsert({
+            where: { user_id: userId },
+            update: profileUpdate,
+            create: {
+              user_id: userId,
+              student_code: studentCode,
+              full_name: full_name || '',
+              phone,
+              avatar_url,
+              ...profileUpdate
+            }
+          })
+        );
       }
     } else if (role === 'tutor') {
       if (Object.keys(profileUpdate).length > 0) {
@@ -364,4 +371,4 @@ export const userRepository = {
     });
   }
 };
-
+

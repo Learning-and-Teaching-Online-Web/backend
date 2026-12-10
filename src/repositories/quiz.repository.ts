@@ -8,6 +8,7 @@ import type {
 } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import type { AiQuizQuestion } from '../types/ai.types';
+import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
 
 export interface SaveQuizQuestionInput extends AiQuizQuestion {
   question_type?: QuizQuestionType;
@@ -76,9 +77,11 @@ export const quizRepository = {
   },
 
   async createStudentProfile(userId: string) {
-    return await prisma.studentProfile.create({
-      data: { user_id: userId }
-    });
+    return await withUniqueStudentCodeRetry((studentCode) =>
+      prisma.studentProfile.create({
+        data: { user_id: userId, student_code: studentCode }
+      })
+    );
   },
 
   async findAttemptsByStudentId(studentId: string) {
