@@ -5,7 +5,7 @@ import { getPolicyMeta, toSnakePolicySettings } from '../services/systemConfig.s
 export const policyController = {
   async getPublicPolicies(_req: Request, res: Response): Promise<void> {
     try {
-      const { settings, updated_at, version } = await getPolicyMeta();
+      const { settings, sections, faqs, updated_at, version } = await getPolicyMeta();
       const snakeSettings = toSnakePolicySettings(settings);
 
       res.setHeader('Cache-Control', 'public, max-age=60');
@@ -18,8 +18,8 @@ export const policyController = {
             ...snakeSettings,
             tutor_share_percent: 100 - settings.platformFeePercent,
           },
-          sections: getAdvisorPolicyEntries(settings),
-          faqs: getPolicyFaqs(settings),
+          sections: getAdvisorPolicyEntries(settings, sections),
+          faqs: getPolicyFaqs(settings, faqs),
         },
       });
     } catch (error) {

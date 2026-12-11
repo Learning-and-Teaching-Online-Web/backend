@@ -3,14 +3,19 @@ import { prisma } from '../config/prisma';
 import { markDirty, markTutorDirty, markUserDirty, scheduleStaticDocsReindex } from './advisorIndexer.service';
 import { syncVideoCoursePublishEligibility } from './course.service';
 import {
+  cloneDefaultFaqTemplates,
+  cloneDefaultSectionTemplates,
+  type PolicyFaqTemplate,
+  type PolicySectionTemplate,
+} from './policyTemplates';
+import {
   POLICY_FIELD_LIMITS,
   SNAKE_TO_POLICY_FIELD,
-  computePolicyVersion,
   getDefaultPolicySettings,
   getPolicyMeta,
   isValidPolicyValue,
   toSnakePolicySettings,
-  updatePolicySettings,
+  updatePolicyConfig,
   type NumericPolicyField,
   type PolicyConstraintMeta,
   type PolicySettings,
@@ -259,7 +264,7 @@ export const adminService = {
   },
 
   async getPolicies() {
-    const { settings, updated_at, version } = await getPolicyMeta();
+    const { settings, sections, faqs, updated_at, version } = await getPolicyMeta();
     const defaults = getDefaultPolicySettings();
 
     const constraints = Object.fromEntries(
@@ -273,6 +278,10 @@ export const adminService = {
       settings: toSnakePolicySettings(settings),
       defaults: toSnakePolicySettings(defaults),
       constraints,
+      sections,
+      default_sections: cloneDefaultSectionTemplates(),
+      faqs,
+      default_faqs: cloneDefaultFaqTemplates(),
       version,
       updated_at: updated_at ? updated_at.toISOString() : null,
     };
@@ -291,8 +300,112 @@ export const adminService = {
 
     const errors: string[] = [];
     const patch: Partial<PolicySettings> = {};
+    let validatedSections: PolicySectionTemplate[] | undefined;
+    let validatedFaqs: PolicyFaqTemplate[] | undefined;
 
     for (const key of keys) {
+      if (key === 'sections') {
+        const rawSections = body.sections;
+        if (!Array.isArray(rawSections) || rawSections.length === 0) {
+          errors.push('Danh sách mục chính sách (sections) phải là mảng có ít nhất 1 mục.');
+          continue;
+        }
+        if (rawSections.length > 50) {
+          errors.push('Số lượng mục chính sách tối đa là 50.');
+          continue;
+        }
+
+        const seenIds = new Set<string>();
+        const normalized: PolicySectionTemplate[] = [];
+        let sectionHasError = false;
+
+        rawSections.forEach((item, index) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            errors.push(`Mục chính sách thứ ${index + 1} không hợp lệ.`);
+            sectionHasError = true;
+            return;
+          }
+          const rec = item as Record<string, unknown>;
+          const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+          const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+          const content = typeof rec.content === 'string' ? rec.content.trim() : '';
+
+          if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+            errors.push(`ID mục chính sách thứ ${index + 1} không hợp lệ (chỉ dùng a-z, 0-9, _, -).`);
+            sectionHasError = true;
+            return;
+          }
+          if (seenIds.has(id)) {
+            errors.push(`ID mục chính sách "${id}" bị trùng lặp.`);
+            sectionHasError = true;
+            return;
+          }
+          if (!title) {
+            errors.push(`Tiêu đề mục chính sách "${id}" không được để trống.`);
+            sectionHasError = true;
+            return;
+          }
+          if (!content) {
+            errors.push(`Nội dung mục chính sách "${id}" không được để trống.`);
+            sectionHasError = true;
+            return;
+          }
+
+          seenIds.add(id);
+          normalized.push({ id, title, content });
+        });
+
+        if (!sectionHasError) {
+          validatedSections = normalized;
+        }
+        continue;
+      }
+
+      if (key === 'faqs') {
+        const rawFaqs = body.faqs;
+        if (!Array.isArray(rawFaqs)) {
+          errors.push('Danh sách câu hỏi thường gặp (faqs) phải là mảng.');
+          continue;
+        }
+        if (rawFaqs.length > 100) {
+          errors.push('Số lượng câu hỏi FAQ tối đa là 100.');
+          continue;
+        }
+
+        const normalizedFaqs: PolicyFaqTemplate[] = [];
+        let faqHasError = false;
+
+        rawFaqs.forEach((item, index) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            errors.push(`Câu hỏi FAQ thứ ${index + 1} không hợp lệ.`);
+            faqHasError = true;
+            return;
+          }
+          const rec = item as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `faq-${index + 1}`;
+          const question = typeof rec.question === 'string' ? rec.question.trim() : '';
+          const answer = typeof rec.answer === 'string' ? rec.answer.trim() : '';
+
+          if (!question) {
+            errors.push(`Câu hỏi FAQ #${index + 1} không được để trống.`);
+            faqHasError = true;
+            return;
+          }
+          if (!answer) {
+            errors.push(`Câu trả lời FAQ #${index + 1} không được để trống.`);
+            faqHasError = true;
+            return;
+          }
+
+          normalizedFaqs.push({ id, question, answer });
+        });
+
+        if (!faqHasError) {
+          validatedFaqs = normalizedFaqs;
+        }
+        continue;
+      }
+
       if (!(key in SNAKE_TO_POLICY_FIELD)) {
         errors.push(`Tham số "${key}" không được hỗ trợ.`);
         continue;
@@ -327,8 +440,11 @@ export const adminService = {
       throw new PolicyValidationError(errors[0], errors);
     }
 
-    const updated = await updatePolicySettings(patch);
-    const version = computePolicyVersion(updated);
+    const updated = await updatePolicyConfig({
+      settingsPatch: patch,
+      sections: validatedSections,
+      faqs: validatedFaqs,
+    });
 
     try {
       scheduleStaticDocsReindex();
@@ -337,8 +453,10 @@ export const adminService = {
     }
 
     return {
-      settings: toSnakePolicySettings(updated),
-      version,
+      settings: toSnakePolicySettings(updated.settings),
+      sections: updated.sections,
+      faqs: updated.faqs,
+      version: updated.version,
       updated_at: new Date().toISOString(),
       reindex: 'scheduled' as const,
     };

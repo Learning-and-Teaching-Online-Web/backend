@@ -3,12 +3,13 @@ import type { NextFunction, Request, Response } from 'express';
 import { prisma } from '../../config/prisma';
 import { userRepository } from '../../repositories/user.repository';
 import { requireRole, verifyAuth } from '../../middlewares/auth.middleware';
-import { ADVISOR_POLICY_IDS } from '../../services/advisorPolicy';
+import { ADVISOR_POLICY_IDS, buildPolicyDocs } from '../../services/advisorPolicy';
 import * as advisorIndexer from '../../services/advisorIndexer.service';
 import { authService } from '../../services/auth.service';
 import {
   DEFAULT_POLICY_SETTINGS,
   POLICY_CONFIG_KEYS,
+  POLICY_CONTENT_KEYS,
   invalidatePolicyCache,
 } from '../../services/systemConfig.service';
 import { adminController } from '../admin.controller';
@@ -309,5 +310,122 @@ describe('Policy Public/Admin API & agreed_terms validation [BE-POL-02]', () => 
 
     expect(statusMock).toHaveBeenCalledWith(400);
     expect(signUpSpy).not.toHaveBeenCalled();
+  });
+
+  it('13. GET/PUT /api/admin/policies hỗ trợ lưu & đồng bộ sections (POLICY_SECTIONS_JSON) và faqs (POLICY_FAQS_JSON)', async () => {
+    vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue([]);
+
+    const getRes = createMockResponse();
+    await adminController.getPolicies({} as never, getRes.res);
+    expect(getRes.statusMock).toHaveBeenCalledWith(200);
+    const adminData = getRes.jsonMock.mock.calls[0][0].data;
+    expect(adminData.sections.length).toBe(11);
+    expect(adminData.default_sections.length).toBe(11);
+    expect(adminData.faqs.length).toBe(7);
+    expect(adminData.sections[0].content).toContain('[PLATFORM_FEE_PERCENT]');
+
+    const savedRows: Array<{
+      config_key: string;
+      config_value: string;
+      description: string | null;
+      updated_at: Date;
+    }> = [
+      {
+        config_key: POLICY_CONFIG_KEYS.platformFeePercent,
+        config_value: '15',
+        description: null,
+        updated_at: new Date(),
+      },
+    ];
+
+    const upsertMock = vi.fn(async (args: { where: { config_key: string }; update: { config_value: string; updated_at: Date } }) => {
+      savedRows.push({
+        config_key: args.where.config_key,
+        config_value: args.update.config_value,
+        description: null,
+        updated_at: args.update.updated_at,
+      });
+      return {};
+    });
+
+    vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: unknown) => {
+      const tx = { systemConfig: { upsert: upsertMock } };
+      return (fn as (client: typeof tx) => Promise<unknown>)(tx);
+    }) as typeof prisma.$transaction);
+    const reindexSpy = vi.spyOn(advisorIndexer, 'scheduleStaticDocsReindex').mockImplementation(() => {});
+
+    const customSections = [
+      {
+        id: 'buy_online_video',
+        title: 'Chính sách mua khóa học mới',
+        content: 'Gia sư nhận [TUTOR_SHARE_PERCENT]%, nền tảng thu [PLATFORM_FEE_PERCENT]%.',
+      },
+    ];
+    const customFaqs = [
+      {
+        id: 'faq-custom-1',
+        question: 'Hạn hoàn tiền Offline mới?',
+        answer: 'Trong vòng [REFUND_WINDOW_DAYS] ngày kể từ khi giao lớp.',
+      },
+    ];
+
+    const putRes = createMockResponse();
+    await adminController.updatePolicies(
+      { body: { sections: customSections, faqs: customFaqs } } as never,
+      putRes.res,
+    );
+
+    expect(putRes.statusMock).toHaveBeenCalledWith(200);
+    expect(upsertMock).toHaveBeenCalledTimes(2);
+    expect(upsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { config_key: POLICY_CONTENT_KEYS.sections } }),
+    );
+    expect(upsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { config_key: POLICY_CONTENT_KEYS.faqs } }),
+    );
+    expect(reindexSpy).toHaveBeenCalledTimes(1);
+
+    // Sau khi lưu, đọc lại từ DB sẽ thay placeholder đúng theo tham số hiện hành (15% / 85% / 7 ngày)
+    invalidatePolicyCache();
+    vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue(savedRows);
+    const pubRes = createMockResponse();
+    await policyController.getPublicPolicies({} as Request, pubRes.res);
+
+    expect(pubRes.statusMock).toHaveBeenCalledWith(200);
+    const pubData = pubRes.jsonMock.mock.calls[0][0].data;
+    expect(pubData.sections).toEqual([
+      {
+        id: 'buy_online_video',
+        title: 'Chính sách mua khóa học mới',
+        content: 'Gia sư nhận 85%, nền tảng thu 15%.',
+      },
+    ]);
+    expect(pubData.faqs).toEqual([
+      {
+        id: 'faq-custom-1',
+        question: 'Hạn hoàn tiền Offline mới?',
+        answer: 'Trong vòng 7 ngày kể từ khi giao lớp.',
+      },
+    ]);
+
+    const policyChunks = buildPolicyDocs(pubData.constants ? { ...DEFAULT_POLICY_SETTINGS, platformFeePercent: 15 } : undefined);
+    expect(policyChunks[0].content).toContain('85%');
+  });
+
+  it('14. PUT /api/admin/policies từ chối sections/faqs rỗng hoặc sai cấu trúc (400)', async () => {
+    const txSpy = vi.spyOn(prisma, '$transaction');
+
+    for (const invalidBody of [
+      { sections: [] },
+      { sections: [{ id: 's1', title: '   ', content: 'Nội dung' }] },
+      { sections: [{ id: 'dup', title: 'A', content: '1' }, { id: 'dup', title: 'B', content: '2' }] },
+      { faqs: [{ question: 'Hỏi?', answer: '   ' }] },
+    ]) {
+      const { res, statusMock } = createMockResponse();
+      await adminController.updatePolicies({ body: invalidBody } as never, res);
+      expect(statusMock).toHaveBeenCalledWith(400);
+    }
+
+    expect(txSpy).not.toHaveBeenCalled();
   });
 });

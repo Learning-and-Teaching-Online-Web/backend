@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 import { env } from '../config/env';
 import { prisma } from '../config/prisma';
+import {
+  cloneDefaultFaqTemplates,
+  cloneDefaultSectionTemplates,
+  type PolicyFaqTemplate,
+  type PolicySectionTemplate,
+} from './policyTemplates';
 
 export const POLICY_CONFIG_KEYS = {
   platformFeePercent: 'PLATFORM_FEE_PERCENT',
@@ -12,6 +18,16 @@ export const POLICY_CONFIG_KEYS = {
   attendanceLateGraceMinutes: 'ONLINE_LATE_GRACE_MINUTES',
   allowOnlineVideoRefund: 'ALLOW_ONLINE_VIDEO_REFUND',
 } as const;
+
+export const POLICY_CONTENT_KEYS = {
+  sections: 'POLICY_SECTIONS_JSON',
+  faqs: 'POLICY_FAQS_JSON',
+} as const;
+
+const ALL_POLICY_CONTENT_KEYS = [
+  POLICY_CONTENT_KEYS.sections,
+  POLICY_CONTENT_KEYS.faqs,
+] as const;
 
 export interface PolicySettings {
   platformFeePercent: number;
@@ -157,11 +173,15 @@ export interface SystemConfigRow {
 
 export interface PolicyMeta {
   settings: PolicySettings;
+  sections: PolicySectionTemplate[];
+  faqs: PolicyFaqTemplate[];
   updated_at: Date | null;
   version: string;
 }
 
 let cachedPolicy: PolicySettings | null = null;
+let cachedSections: PolicySectionTemplate[] | null = null;
+let cachedFaqs: PolicyFaqTemplate[] | null = null;
 let cachedUpdatedAt: Date | null = null;
 let cachedAtMs = 0;
 let inflightFetch: Promise<PolicyMeta> | null = null;
@@ -236,22 +256,96 @@ export function parsePolicyRows(
 
 export function invalidatePolicyCache(): void {
   cachedPolicy = null;
+  cachedSections = null;
+  cachedFaqs = null;
   cachedUpdatedAt = null;
   cachedAtMs = 0;
 }
 
-export function computePolicyVersion(settings: PolicySettings): string {
+export function computePolicyVersion(
+  settings: PolicySettings,
+  sections?: ReadonlyArray<PolicySectionTemplate> | null,
+  faqs?: ReadonlyArray<PolicyFaqTemplate> | null,
+): string {
   const ordered: Record<string, number | boolean> = {};
   for (const field of [...POLICY_FIELDS].sort()) {
     ordered[field] = settings[field];
   }
-  return crypto.createHash('sha1').update(JSON.stringify(ordered)).digest('hex').slice(0, 8);
+  const payload =
+    sections || faqs
+      ? {
+          settings: ordered,
+          ...(sections ? { sections } : {}),
+          ...(faqs ? { faqs } : {}),
+        }
+      : ordered;
+  return crypto.createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 8);
+}
+
+const ALL_CONTENT_KEY_SET = new Set<string>(ALL_POLICY_CONTENT_KEYS);
+
+function parsePolicySectionsJson(raw: string | null | undefined): PolicySectionTemplate[] | null {
+  if (!raw || raw.trim() === '') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const valid = parsed.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        item.id.trim().length > 0 &&
+        typeof item.title === 'string' &&
+        item.title.trim().length > 0 &&
+        typeof item.content === 'string' &&
+        item.content.trim().length > 0,
+    );
+    if (!valid) return null;
+    return parsed.map((item) => ({
+      id: item.id.trim(),
+      title: item.title.trim(),
+      content: item.content.trim(),
+    }));
+  } catch (error) {
+    console.warn('[systemConfig] Lỗi parse POLICY_SECTIONS_JSON, dùng mặc định:', error);
+    return null;
+  }
+}
+
+function parsePolicyFaqsJson(raw: string | null | undefined): PolicyFaqTemplate[] | null {
+  if (!raw || raw.trim() === '') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.question === 'string' &&
+        item.question.trim().length > 0 &&
+        typeof item.answer === 'string' &&
+        item.answer.trim().length > 0,
+    );
+    if (!valid) return null;
+    return parsed.map((item, idx) => ({
+      id:
+        typeof item.id === 'string' && item.id.trim().length > 0
+          ? item.id.trim()
+          : `faq-${idx + 1}`,
+      question: item.question.trim(),
+      answer: item.answer.trim(),
+    }));
+  } catch (error) {
+    console.warn('[systemConfig] Lỗi parse POLICY_FAQS_JSON, dùng mặc định:', error);
+    return null;
+  }
 }
 
 function resolveMaxUpdatedAt(rows: ReadonlyArray<SystemConfigRow>): Date | null {
   let maxMs = 0;
   for (const row of rows) {
-    if (!KEY_TO_FIELD.has(row.config_key) || !row.updated_at) continue;
+    const isKnownKey = KEY_TO_FIELD.has(row.config_key) || ALL_CONTENT_KEY_SET.has(row.config_key);
+    if (!isKnownKey || !row.updated_at) continue;
     const ms = row.updated_at instanceof Date ? row.updated_at.getTime() : new Date(row.updated_at).getTime();
     if (Number.isFinite(ms) && ms > maxMs) {
       maxMs = ms;
@@ -267,13 +361,25 @@ export function getCachedPolicySettings(): PolicySettings {
   return getDefaultPolicySettings();
 }
 
+export function getCachedPolicySections(): PolicySectionTemplate[] {
+  return (cachedSections ?? cloneDefaultSectionTemplates()).map((item) => ({ ...item }));
+}
+
+export function getCachedPolicyFaqs(): PolicyFaqTemplate[] {
+  return (cachedFaqs ?? cloneDefaultFaqTemplates()).map((item) => ({ ...item }));
+}
+
 export async function getPolicyMeta(): Promise<PolicyMeta> {
   const now = Date.now();
   if (cachedPolicy && now - cachedAtMs < POLICY_CACHE_TTL_MS) {
+    const sections = getCachedPolicySections();
+    const faqs = getCachedPolicyFaqs();
     return {
       settings: { ...cachedPolicy },
+      sections,
+      faqs,
       updated_at: cachedUpdatedAt,
-      version: computePolicyVersion(cachedPolicy),
+      version: computePolicyVersion(cachedPolicy, cachedSections, cachedFaqs),
     };
   }
 
@@ -284,26 +390,38 @@ export async function getPolicyMeta(): Promise<PolicyMeta> {
   inflightFetch = (async (): Promise<PolicyMeta> => {
     try {
       const rows = await prisma.systemConfig.findMany({
-        where: { config_key: { in: ALL_POLICY_KEYS } },
+        where: { config_key: { in: [...ALL_POLICY_KEYS, ...ALL_POLICY_CONTENT_KEYS] } },
         select: { config_key: true, config_value: true, updated_at: true },
       });
       const parsed = parsePolicyRows(rows, getDefaultPolicySettings());
+      const sectionsRow = rows.find((r) => r.config_key === POLICY_CONTENT_KEYS.sections);
+      const faqsRow = rows.find((r) => r.config_key === POLICY_CONTENT_KEYS.faqs);
+      const customSections = parsePolicySectionsJson(sectionsRow?.config_value);
+      const customFaqs = parsePolicyFaqsJson(faqsRow?.config_value);
       const updatedAt = resolveMaxUpdatedAt(rows);
+
       cachedPolicy = parsed;
+      cachedSections = customSections;
+      cachedFaqs = customFaqs;
       cachedUpdatedAt = updatedAt;
       cachedAtMs = Date.now();
+
       return {
         settings: { ...parsed },
+        sections: getCachedPolicySections(),
+        faqs: getCachedPolicyFaqs(),
         updated_at: updatedAt,
-        version: computePolicyVersion(parsed),
+        version: computePolicyVersion(parsed, customSections, customFaqs),
       };
     } catch (error) {
       console.warn('[systemConfig] Lỗi đọc system_configs, dùng cache/mặc định:', error);
       const fallback = getCachedPolicySettings();
       return {
         settings: fallback,
+        sections: getCachedPolicySections(),
+        faqs: getCachedPolicyFaqs(),
         updated_at: cachedUpdatedAt,
-        version: computePolicyVersion(fallback),
+        version: computePolicyVersion(fallback, cachedSections, cachedFaqs),
       };
     } finally {
       inflightFetch = null;
@@ -318,12 +436,26 @@ export async function getPolicySettings(): Promise<PolicySettings> {
   return meta.settings;
 }
 
-export async function updatePolicySettings(
-  patch: Partial<PolicySettings>,
-): Promise<PolicySettings> {
-  const entries = (Object.entries(patch) as Array<[PolicyField, PolicySettings[PolicyField] | undefined]>).filter(
-    ([field, value]) => field in POLICY_FIELD_META && value !== undefined,
-  );
+export interface UpdatePolicyBundleInput {
+  settingsPatch?: Partial<PolicySettings>;
+  sections?: PolicySectionTemplate[];
+  faqs?: PolicyFaqTemplate[];
+}
+
+export interface UpdatePolicyBundleResult {
+  settings: PolicySettings;
+  sections: PolicySectionTemplate[];
+  faqs: PolicyFaqTemplate[];
+  version: string;
+}
+
+export async function updatePolicyConfig(
+  input: UpdatePolicyBundleInput,
+): Promise<UpdatePolicyBundleResult> {
+  const settingsPatch = input.settingsPatch ?? {};
+  const entries = (
+    Object.entries(settingsPatch) as Array<[PolicyField, PolicySettings[PolicyField] | undefined]>
+  ).filter(([field, value]) => field in POLICY_FIELD_META && value !== undefined);
 
   for (const [field, value] of entries) {
     const meta = POLICY_FIELD_META[field];
@@ -344,9 +476,18 @@ export async function updatePolicySettings(
     }
   }
 
-  const current = await getPolicySettings();
-  if (entries.length === 0) {
-    return current;
+  const currentMeta = await getPolicyMeta();
+  const hasSettings = entries.length > 0;
+  const hasSections = input.sections !== undefined;
+  const hasFaqs = input.faqs !== undefined;
+
+  if (!hasSettings && !hasSections && !hasFaqs) {
+    return {
+      settings: currentMeta.settings,
+      sections: currentMeta.sections,
+      faqs: currentMeta.faqs,
+      version: currentMeta.version,
+    };
   }
 
   const now = new Date();
@@ -368,9 +509,43 @@ export async function updatePolicySettings(
         },
       });
     }
+
+    if (hasSections && input.sections) {
+      await tx.systemConfig.upsert({
+        where: { config_key: POLICY_CONTENT_KEYS.sections },
+        update: {
+          config_value: JSON.stringify(input.sections),
+          description: 'Danh sách nội dung Điều khoản sử dụng, Bảo mật & Chính sách hoàn tiền (JSON).',
+          updated_at: now,
+        },
+        create: {
+          config_key: POLICY_CONTENT_KEYS.sections,
+          config_value: JSON.stringify(input.sections),
+          description: 'Danh sách nội dung Điều khoản sử dụng, Bảo mật & Chính sách hoàn tiền (JSON).',
+          updated_at: now,
+        },
+      });
+    }
+
+    if (hasFaqs && input.faqs) {
+      await tx.systemConfig.upsert({
+        where: { config_key: POLICY_CONTENT_KEYS.faqs },
+        update: {
+          config_value: JSON.stringify(input.faqs),
+          description: 'Danh sách câu hỏi thường gặp /faq (JSON).',
+          updated_at: now,
+        },
+        create: {
+          config_key: POLICY_CONTENT_KEYS.faqs,
+          config_value: JSON.stringify(input.faqs),
+          description: 'Danh sách câu hỏi thường gặp /faq (JSON).',
+          updated_at: now,
+        },
+      });
+    }
   });
 
-  const nextSettings: PolicySettings = { ...current };
+  const nextSettings: PolicySettings = { ...currentMeta.settings };
   for (const [field, value] of entries) {
     if (field === 'allowOnlineVideoRefund' && typeof value === 'boolean') {
       nextSettings.allowOnlineVideoRefund = value;
@@ -379,8 +554,25 @@ export async function updatePolicySettings(
     }
   }
 
+  const nextSections = hasSections && input.sections ? input.sections : currentMeta.sections;
+  const nextFaqs = hasFaqs && input.faqs ? input.faqs : currentMeta.faqs;
+  const customSectionsForHash = hasSections ? input.sections : cachedSections;
+  const customFaqsForHash = hasFaqs ? input.faqs : cachedFaqs;
+
   invalidatePolicyCache();
-  return nextSettings;
+  return {
+    settings: nextSettings,
+    sections: nextSections.map((item) => ({ ...item })),
+    faqs: nextFaqs.map((item) => ({ ...item })),
+    version: computePolicyVersion(nextSettings, customSectionsForHash, customFaqsForHash),
+  };
+}
+
+export async function updatePolicySettings(
+  patch: Partial<PolicySettings>,
+): Promise<PolicySettings> {
+  const result = await updatePolicyConfig({ settingsPatch: patch });
+  return result.settings;
 }
 
 export function computePercentAmount(amount: number, percent: number): number {
