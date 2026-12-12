@@ -17,6 +17,7 @@ import type {
   GenerateQuizPromptParams
 } from '../types/ai.types';
 import { normalizeL2 } from '../utils/vector.util';
+import { generateQuizJsonWithNvidia } from './nvidiaAi.service';
 
 /** Danh sách model dự phòng theo thứ tự ưu tiên nếu model chính bị 503 / 404 / trả rỗng. */
 export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
@@ -53,7 +54,19 @@ export const QUIZ_RESPONSE_SCHEMA: Schema = {
           },
           explanation: {
             type: Type.STRING,
-            description: 'Giải thích ngắn gọn vì sao đáp án đúng là chính xác'
+            description: 'Giải thích ngắn gọn vì sao đáp án đúng là chính xác dựa trên bài giảng'
+          },
+          source_lesson_id: {
+            type: Type.STRING,
+            nullable: true,
+            description:
+              'UUID lesson_id của bài giảng video chứa kiến thức của câu hỏi này (lấy chính xác từ danh sách bài giảng được cung cấp)'
+          },
+          source_timestamp_seconds: {
+            type: Type.INTEGER,
+            nullable: true,
+            description:
+              'Mốc thời gian tính bằng giây (số nguyên >= 0) trong video bài giảng nơi kiến thức này được giảng'
           },
           options: {
             type: Type.ARRAY,
@@ -138,6 +151,37 @@ export const LESSON_SUMMARY_SCHEMA: Schema = {
 /**
  * Khởi tạo lazy Gemini client từ GEMINI_API_KEY trong biến môi trường.
  */
+const NVIDIA_QUIZ_SYSTEM_INSTRUCTION = [
+  'Bạn là chuyên gia giáo dục và thiết kế đề thi trắc nghiệm chuẩn sư phạm.',
+  'CHỈ trả về duy nhất một JSON object hợp lệ (không kèm markdown fence hay chữ thừa ngoài JSON) theo đúng cấu trúc sau:',
+  '{',
+  '  "title": "Tiêu đề ngắn gọn của bài kiểm tra",',
+  '  "questions": [',
+  '    {',
+  '      "question_text": "Nội dung câu hỏi bằng tiếng Việt",',
+  '      "explanation": "Giải thích ngắn gọn vì sao đáp án đúng là chính xác dựa trên bài giảng",',
+  '      "source_lesson_id": "UUID lesson_id của bài giảng video chứa kiến thức (hoặc null nếu không có bài giảng)",',
+  '      "source_timestamp_seconds": 225,',
+  '      "options": [',
+  '        { "content": "Phương án A", "is_correct": true },',
+  '        { "content": "Phương án B", "is_correct": false },',
+  '        { "content": "Phương án C", "is_correct": false },',
+  '        { "content": "Phương án D", "is_correct": false }',
+  '      ]',
+  '    }',
+  '  ]',
+  '}',
+  'Mỗi câu PHẢI có đúng 4 options và CHỈ 1 option có is_correct = true.'
+].join('\n');
+
+export function shouldUseNvidiaForQuiz(): boolean {
+  return env.quizAiProvider === 'nvidia' && Boolean(env.nvidiaApiKey.trim());
+}
+
+export function getActiveQuizModelName(): string {
+  return shouldUseNvidiaForQuiz() ? env.nvidiaQuizModel : env.geminiModel;
+}
+
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = env.geminiApiKey.trim();
   if (!apiKey) {
@@ -220,7 +264,27 @@ export function parseQuizAiResponse(rawText: string): GeneratedQuizPayload {
     throw new Error('[parseQuizAiResponse] Dữ liệu thiếu trường "questions" hoặc sai cấu trúc');
   }
 
-  return parsed as GeneratedQuizPayload;
+  const normalizedQuestions = (candidate.questions as Array<Record<string, unknown>>).map((q) => {
+    const rawLessonId = typeof q?.source_lesson_id === 'string' ? q.source_lesson_id.trim() : '';
+    const rawTs = q?.source_timestamp_seconds;
+    const parsedTs =
+      typeof rawTs === 'number' && Number.isFinite(rawTs)
+        ? Math.max(0, Math.floor(rawTs))
+        : typeof rawTs === 'string' && rawTs.trim() !== '' && Number.isFinite(Number(rawTs))
+          ? Math.max(0, Math.floor(Number(rawTs)))
+          : null;
+
+    return {
+      ...q,
+      ...(rawLessonId ? { source_lesson_id: rawLessonId } : { source_lesson_id: null }),
+      source_timestamp_seconds: parsedTs
+    };
+  });
+
+  return {
+    ...(parsed as GeneratedQuizPayload),
+    questions: normalizedQuestions as unknown as GeneratedQuizPayload['questions']
+  };
 }
 
 /**
@@ -622,41 +686,108 @@ export const aiService = {
    * Hàm core sinh chuỗi JSON thô cho đề thi trắc nghiệm (phục vụ BE-D07 / BE-D08).
    */
   async generateQuizRawJson(params: GenerateQuizPromptParams): Promise<string> {
-    const topic = params.topic?.trim();
-    if (!topic) {
+    const lessonContexts = Array.isArray(params.lessonContexts)
+      ? params.lessonContexts.filter((item) => item && item.summaryContext.trim().length > 0)
+      : [];
+    const topic = params.topic?.trim() || '';
+    if (!topic && lessonContexts.length === 0 && !params.lessonSummaryContext?.trim()) {
       throw new Error('Chủ đề bài kiểm tra (topic) không được để trống.');
     }
 
     const difficulty = params.difficulty || 'medium';
     const numQuestions = Math.min(Math.max(Number(params.numQuestions) || 5, 1), 30);
     const courseContext = params.courseTitle ? ` thuộc khóa học "${params.courseTitle}"` : '';
-    const lessonContext = params.lessonSummaryContext?.trim()
-      ? [
-          '',
-          params.lessonTitle ? `Bài giảng video: "${params.lessonTitle}"` : '',
-          'Nội dung tóm tắt bài học làm cơ sở ra câu hỏi (bám sát kiến thức trọng tâm bên dưới):',
-          params.lessonSummaryContext.trim()
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : '';
+
+    let lessonContextBlock = '';
+    if (lessonContexts.length > 0) {
+      const formattedLessons = lessonContexts
+        .map(
+          (item, index) =>
+            [
+              `### BÀI GIẢNG VIDEO ${index + 1} (Thứ tự: ${item.orderIndex})`,
+              `- lesson_id: ${item.lessonId}`,
+              `- Tiêu đề video: "${item.title}"`,
+              item.summaryContext.trim()
+            ].join('\n')
+        )
+        .join('\n\n====================\n\n');
+
+      lessonContextBlock = [
+        '',
+        'NGUỒN DỮ LIỆU BÀI GIẢNG VIDEO (BẮT BUỘC BÁM SÁT 100% NỘI DUNG NÀY):',
+        '- Chỉ đặt câu hỏi về những kiến thức, khái niệm, ví dụ hoặc đoạn code thực sự được giảng trong các bài giảng video dưới đây. KHÔNG tự bịa câu hỏi lan man ngoài nội dung bài giảng.',
+        lessonContexts.length > 1
+          ? `- Có ${lessonContexts.length} bài giảng video được chọn: hãy phân bổ số câu hỏi tương đối đều qua các bài giảng.`
+          : '',
+        '- Với MỖI câu hỏi, BẮT BUỘC điền chính xác:',
+        '  + `source_lesson_id`: đúng UUID `lesson_id` của video bài giảng chứa kiến thức đó.',
+        '  + `source_timestamp_seconds`: số nguyên `Xs` lấy từ thẻ `[mm:ss | Xs]` ngay đầu đoạn văn trong Transcript nơi giảng chính xác kiến thức đó (VD: thấy `[03:45 | 225s]` giảng về toán tử gán thì điền `225`, KHÔNG được lấy bừa `0` hay mốc đầu chương `1200`, `1800`).',
+        '',
+        formattedLessons
+      ]
+        .filter(Boolean)
+        .join('\n');
+    } else if (params.lessonSummaryContext?.trim()) {
+      lessonContextBlock = [
+        '',
+        params.lessonTitle ? `Bài giảng video: "${params.lessonTitle}"` : '',
+        'Nội dung tóm tắt bài học làm cơ sở ra câu hỏi (bám sát kiến thức trọng tâm bên dưới):',
+        params.lessonSummaryContext.trim()
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+
+    const topicInstruction = topic
+      ? ` về chủ đề/trọng tâm "${topic}"${courseContext}`
+      : `${courseContext} bám sát toàn bộ nội dung các bài giảng video được cung cấp`;
 
     const prompt = [
-      `Hãy tạo một đề kiểm tra trắc nghiệm gồm đúng ${numQuestions} câu hỏi bằng tiếng Việt về chủ đề "${topic}"${courseContext}.`,
+      `Hãy tạo một đề kiểm tra trắc nghiệm gồm đúng ${numQuestions} câu hỏi bằng tiếng Việt${topicInstruction}.`,
       `Độ khó: ${difficulty}.`,
       'Yêu cầu bắt buộc:',
       '- Mỗi câu hỏi có đúng 4 phương án trả lời (A, B, C, D tương ứng 4 phần tử trong options).',
       '- Mỗi câu chỉ có duy nhất 1 phương án đặt is_correct = true, 3 phương án còn lại là false.',
-      '- Có explanation giải thích ngắn gọn, dễ hiểu vì sao đáp án đúng là chính xác.'
-    ].join('\n') + (lessonContext ? `\n${lessonContext}` : '');
+      '- Kiểm tra thật kỹ đáp án có is_correct = true: phải đúng tuyệt đối về kiến thức, ký hiệu code/toán học (không gõ nhầm ký tự) và khớp 100% với nội dung explanation.',
+      '- Có explanation giải thích ngắn gọn, dễ hiểu vì sao đáp án đúng là chính xác dựa trên bài giảng.'
+    ].join('\n') + (lessonContextBlock ? `\n${lessonContextBlock}` : '');
 
-    const { rawText } = await executeGenerateContentWithFallback({
+    const startedAt = Date.now();
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+
+    if (shouldUseNvidiaForQuiz()) {
+      try {
+        const { rawText: nvidiaRawText, modelUsed } = await generateQuizJsonWithNvidia({
+          systemInstruction: NVIDIA_QUIZ_SYSTEM_INSTRUCTION,
+          prompt,
+          temperature: 0.2
+        });
+        // Xác thực JSON hợp lệ trước khi trả về; nếu sai cấu trúc sẽ fallback sang Gemini
+        const parsed = parseQuizAiResponse(nvidiaRawText);
+        if (!isTestEnv) {
+          console.info(
+            `[aiService] Sinh trắc nghiệm thành công | provider=nvidia | model=${modelUsed} | questions=${parsed.questions.length} | ${Date.now() - startedAt}ms`
+          );
+        }
+        return nvidiaRawText;
+      } catch (nvidiaError: unknown) {
+        if (!env.geminiApiKey.trim()) {
+          throw nvidiaError;
+        }
+        console.warn(
+          '[aiService] NVIDIA NIM sinh trắc nghiệm thất bại, tự động fallback sang Gemini:',
+          nvidiaError instanceof Error ? nvidiaError.message : String(nvidiaError)
+        );
+      }
+    }
+
+    const { rawText, modelUsed } = await executeGenerateContentWithFallback({
       contents: prompt,
       config: buildConfig(
         {
           systemInstruction:
             'Bạn là chuyên gia giáo dục và thiết kế đề thi trắc nghiệm chuẩn sư phạm. Luôn trả về JSON đúng schema.',
-          temperature: 0.4
+          temperature: 0.2
         },
         {
           responseMimeType: 'application/json',
@@ -665,6 +796,12 @@ export const aiService = {
       ),
       expectJson: true
     });
+
+    if (!isTestEnv) {
+      console.info(
+        `[aiService] Sinh trắc nghiệm thành công | provider=gemini | model=${modelUsed} | ${Date.now() - startedAt}ms`
+      );
+    }
 
     return rawText;
   }

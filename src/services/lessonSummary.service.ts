@@ -459,7 +459,7 @@ function buildTextSummaryPrompt(transcript: string, lessonTitle?: string): strin
     '- `key_points`: Danh sách 4-8 kiến thức trọng tâm, định nghĩa, công thức hoặc quy tắc cần nhớ.',
     '- `keywords`: 3-10 từ khóa chuyên môn quan trọng.',
     '- `timestamps`: Các mốc nội dung chính lấy từ timestamp có trong transcript.',
-    '- `transcript`: Biên tập lại cho chuẩn chính tả, dấu câu rõ ràng nhưng giữ nguyên toàn bộ ý giảng.',
+    '- `transcript`: Biên tập lại cho chuẩn chính tả, dấu câu rõ ràng nhưng giữ nguyên toàn bộ ý giảng và giữ lại các mốc thời gian dạng `[mm:ss]` ở đầu mỗi đoạn giảng chính.',
     '',
     '=== TRANSCRIPT BÀI GIẢNG ===',
     transcript
@@ -474,7 +474,7 @@ function buildMediaChunkPrompt(lessonTitle?: string, window?: VideoChunkWindow):
 
   return [
     `${titleLine}${segmentLine}`,
-    'Trích xuất lời giảng thành văn bản (`transcript`), đồng thời tổng hợp `overview`, `key_points`, `keywords`, và các mốc `timestamps` quan trọng bằng tiếng Việt.'
+    'Trích xuất lời giảng thành văn bản (`transcript`) có gắn mốc thời gian `[mm:ss]` ở đầu mỗi đoạn giảng chính (VD: `[01:25] ...`), đồng thời tổng hợp `overview`, `key_points`, `keywords`, và các mốc `timestamps` quan trọng bằng tiếng Việt.'
   ].join('\n');
 }
 

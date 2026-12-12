@@ -35,6 +35,7 @@ export interface QuizLessonContextRecord {
   course_id: string;
   title: string;
   description: string | null;
+  order_index?: number;
   approval_status?: string;
   summary_status: string;
   ai_summary: Prisma.JsonValue | null;
@@ -59,7 +60,14 @@ export interface SharedLessonQuizSummary {
   created_at: Date;
 }
 
+export interface QuizQuestionSourceLessonSummary {
+  lesson_id: string;
+  title: string;
+  order_index: number;
+}
+
 export interface SavedQuizQuestionWithOptions extends QuizQuestion {
+  source_lesson?: QuizQuestionSourceLessonSummary | null;
   options: QuizOption[];
 }
 
@@ -79,6 +87,13 @@ export type QuizAttemptDetailRecord = Prisma.QuizAttemptGetPayload<{
         };
         questions: {
           include: {
+            source_lesson: {
+              select: {
+                lesson_id: true;
+                title: true;
+                order_index: true;
+              };
+            };
             options: true;
           };
         };
@@ -153,6 +168,32 @@ export const quizRepository = {
         course_id: true,
         title: true,
         description: true,
+        order_index: true,
+        approval_status: true,
+        summary_status: true,
+        ai_summary: true,
+        transcript: true
+      }
+    });
+  },
+
+  async findApprovedLessonsForCourseQuiz(
+    courseId: string,
+    lessonIds?: string[]
+  ): Promise<QuizLessonContextRecord[]> {
+    return await prisma.courseLesson.findMany({
+      where: {
+        course_id: courseId,
+        approval_status: 'approved',
+        ...(lessonIds && lessonIds.length > 0 ? { lesson_id: { in: lessonIds } } : {})
+      },
+      orderBy: { order_index: 'asc' },
+      select: {
+        lesson_id: true,
+        course_id: true,
+        title: true,
+        description: true,
+        order_index: true,
         approval_status: true,
         summary_status: true,
         ai_summary: true,
@@ -169,6 +210,7 @@ export const quizRepository = {
         course_id: true,
         title: true,
         description: true,
+        order_index: true,
         approval_status: true,
         summary_status: true,
         ai_summary: true,
@@ -195,6 +237,13 @@ export const quizRepository = {
         questions: {
           orderBy: { order_index: 'asc' },
           include: {
+            source_lesson: {
+              select: {
+                lesson_id: true,
+                title: true,
+                order_index: true
+              }
+            },
             options: {
               orderBy: { order_index: 'asc' }
             }
@@ -263,6 +312,13 @@ export const quizRepository = {
         questions: {
           orderBy: { order_index: 'asc' },
           include: {
+            source_lesson: {
+              select: {
+                lesson_id: true,
+                title: true,
+                order_index: true
+              }
+            },
             options: {
               orderBy: { order_index: 'asc' }
             }
@@ -299,6 +355,13 @@ export const quizRepository = {
             questions: {
               orderBy: { order_index: 'asc' },
               include: {
+                source_lesson: {
+                  select: {
+                    lesson_id: true,
+                    title: true,
+                    order_index: true
+                  }
+                },
                 options: {
                   orderBy: { order_index: 'asc' }
                 }
@@ -423,8 +486,23 @@ export const quizRepository = {
             question_text: questionInput.question_text,
             question_type: questionInput.question_type ?? 'multiple_choice',
             explanation: questionInput.explanation ?? null,
+            source_lesson_id: questionInput.source_lesson_id ?? null,
+            source_timestamp_seconds:
+              typeof questionInput.source_timestamp_seconds === 'number' &&
+              Number.isFinite(questionInput.source_timestamp_seconds)
+                ? Math.max(0, Math.floor(questionInput.source_timestamp_seconds))
+                : null,
             points: questionInput.points ?? 1,
             order_index: questionInput.order_index ?? qIndex
+          },
+          include: {
+            source_lesson: {
+              select: {
+                lesson_id: true,
+                title: true,
+                order_index: true
+              }
+            }
           }
         });
 

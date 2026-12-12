@@ -63,7 +63,11 @@ export function sanitizeCourseLessonsForListing(
         rejection_reason: canViewUnapprovedVideoUrl ? (lesson.rejection_reason ?? null) : null,
         reviewed_at: lesson.reviewed_at ?? null,
         summary_status: lesson.summary_status ?? 'none',
-        has_ai_summary: Boolean(lesson.ai_summary),
+        has_ai_summary: Boolean(lesson.ai_summary || (lesson as any).has_ai_summary),
+        has_transcript: Boolean(
+          (typeof lesson.transcript === 'string' && lesson.transcript.trim()) ||
+            (lesson as any).has_transcript
+        ),
         summary_error: lesson.summary_error ?? null,
         summary_model: lesson.summary_model ?? null,
         summary_updated_at: lesson.summary_updated_at ?? null,

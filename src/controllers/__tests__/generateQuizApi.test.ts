@@ -21,8 +21,15 @@ vi.mock('../../config/env', () => ({
 vi.mock('../../repositories/quiz.repository', () => ({
   quizRepository: {
     findCourseById: vi.fn(),
+    findApprovedLessonsForCourseQuiz: vi.fn(),
     saveQuizWithQuestions: vi.fn(),
     findQuizWithQuestionsById: vi.fn()
+  }
+}));
+
+vi.mock('../../services/course.service', () => ({
+  courseService: {
+    verifyCourseAccessForUser: vi.fn().mockResolvedValue(undefined)
   }
 }));
 
@@ -331,5 +338,96 @@ describe('Generate Quiz API & Flow Integration [BE-D08 + BE-D09]', () => {
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(res._json.success).toBe(false);
+  });
+
+  it('Test Case 7: Sinh đề từ nhiều bài giảng video (lessonIds) không cần nhập topic và lưu nguồn video + giây', async () => {
+    vi.mocked(quizRepository.findCourseById).mockResolvedValue({
+      course_id: 'course-uuid-001',
+      title: 'Lập trình C++ từ cơ bản đến nâng cao'
+    });
+    vi.mocked(quizRepository.findApprovedLessonsForCourseQuiz).mockResolvedValue([
+      {
+        lesson_id: 'lesson-cpp-1',
+        course_id: 'course-uuid-001',
+        title: 'Biến và kiểu dữ liệu C++',
+        description: null,
+        order_index: 1,
+        approval_status: 'approved',
+        summary_status: 'completed',
+        ai_summary: {
+          overview: 'Giới thiệu biến int, double trong C++',
+          key_points: ['Biến int chiếm 4 byte'],
+          keywords: ['int', 'double'],
+          timestamps: [{ time: '02:10', title: 'Kiểu int', detail: 'Giải thích kích thước int' }]
+        },
+        transcript: '[02:10] Kiểu int trong C++ thường chiếm 4 byte.'
+      },
+      {
+        lesson_id: 'lesson-cpp-2',
+        course_id: 'course-uuid-001',
+        title: 'Con trỏ trong C++',
+        description: null,
+        order_index: 2,
+        approval_status: 'approved',
+        summary_status: 'completed',
+        ai_summary: {
+          overview: 'Giới thiệu toán tử & và *',
+          key_points: ['& lấy địa chỉ biến'],
+          keywords: ['pointer'],
+          timestamps: [{ time: '03:45', title: 'Toán tử &', detail: 'Lấy địa chỉ vùng nhớ' }]
+        },
+        transcript: '[03:45] Toán tử & dùng để lấy địa chỉ của biến.'
+      }
+    ]);
+
+    vi.mocked(aiService.generateQuizRawJson).mockResolvedValue('{"title":"Ôn tập C++"}');
+    vi.mocked(parseQuizAiResponse).mockReturnValue({
+      title: 'Ôn tập C++ 2 bài giảng',
+      questions: [
+        {
+          question_text: 'Toán tử nào lấy địa chỉ biến trong C++?',
+          explanation: 'Theo bài giảng Con trỏ trong C++, toán tử & lấy địa chỉ biến.',
+          source_lesson_id: 'lesson-cpp-2',
+          source_timestamp_seconds: 225,
+          options: [
+            { content: '&', is_correct: true },
+            { content: '*', is_correct: false },
+            { content: '->', is_correct: false },
+            { content: '::', is_correct: false }
+          ]
+        }
+      ]
+    });
+
+    const req = createMockRequest({
+      courseId: 'course-uuid-001',
+      lessonIds: ['lesson-cpp-1', 'lesson-cpp-2'],
+      difficulty: 'medium',
+      numQuestions: 5
+    });
+    const res = createMockResponse();
+
+    await quizController.generateQuiz(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res._json.success).toBe(true);
+    expect(aiService.generateQuizRawJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lessonContexts: expect.arrayContaining([
+          expect.objectContaining({ lessonId: 'lesson-cpp-1', orderIndex: 1 }),
+          expect.objectContaining({ lessonId: 'lesson-cpp-2', orderIndex: 2 })
+        ])
+      })
+    );
+    expect(quizRepository.saveQuizWithQuestions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        questions: [
+          expect.objectContaining({
+            source_lesson_id: 'lesson-cpp-2',
+            source_timestamp_seconds: 225
+          })
+        ]
+      })
+    );
   });
 });

@@ -26,6 +26,11 @@ export interface QuestionScoringDetail {
   is_correct: boolean;
   points_earned: number;
   max_points: number;
+  explanation?: string | null;
+  source_lesson_id?: string | null;
+  source_lesson_title?: string | null;
+  source_lesson_order_index?: number | null;
+  source_timestamp_seconds?: number | null;
 }
 
 export interface CalculatedQuizScore {
@@ -60,6 +65,10 @@ export interface AttemptQuestionDetail {
   question_text: string;
   question_type: QuizQuestionType;
   explanation: string | null;
+  source_lesson_id: string | null;
+  source_lesson_title: string | null;
+  source_lesson_order_index: number | null;
+  source_timestamp_seconds: number | null;
   points: number;
   order_index: number;
   selected_option_id: string | null;
@@ -155,7 +164,12 @@ export function calculateQuizScore(
       correct_option_id: correctOption.option_id,
       is_correct: isCorrect,
       points_earned: pointsEarned,
-      max_points: maxPoints
+      max_points: maxPoints,
+      explanation: question.explanation ?? null,
+      source_lesson_id: question.source_lesson_id ?? null,
+      source_lesson_title: question.source_lesson?.title ?? null,
+      source_lesson_order_index: question.source_lesson?.order_index ?? null,
+      source_timestamp_seconds: question.source_timestamp_seconds ?? null
     });
   }
 
@@ -295,6 +309,10 @@ export const quizService = {
         question_text: question.question_text,
         question_type: question.question_type,
         explanation: question.explanation,
+        source_lesson_id: question.source_lesson_id ?? null,
+        source_lesson_title: question.source_lesson?.title ?? null,
+        source_lesson_order_index: question.source_lesson?.order_index ?? null,
+        source_timestamp_seconds: question.source_timestamp_seconds ?? null,
         points: question.points,
         order_index: question.order_index,
         selected_option_id: selectedOptionId,

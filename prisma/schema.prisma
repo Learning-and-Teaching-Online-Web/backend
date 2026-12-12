@@ -528,6 +528,7 @@ model CourseLesson {
 
   course           Course           @relation(fields: [course_id], references: [course_id], onDelete: Cascade)
   quizzes          Quiz[]
+  source_questions QuizQuestion[]
   lesson_progress  LessonProgress[]
 
   @@index([course_id, order_index], map: "idx_lessons_course_order")
@@ -1129,20 +1130,24 @@ model QuizQuestion {
   quiz_id     String @db.Uuid // Khóa ngoại liên kết tới quizzes.quiz_id (Xóa bài quiz -> xóa các câu hỏi)
 
   // 2. Question Details
-  question_text String // Nội dung văn bản câu hỏi
-  question_type QuizQuestionType @default(multiple_choice) // Phân loại kiểu câu hỏi (multiple_choice, true_false...)
-  explanation   String? // Lời giải chi tiết / Hướng dẫn phương pháp giải giúp học sinh ôn luyện
-  points        Int              @default(1) @db.SmallInt // Điểm số tương ứng với câu hỏi (mặc định = 1)
-  order_index   Int              @default(0) // Thứ tự hiển thị của câu hỏi trong đề thi (0, 1, 2...)
+  question_text            String // Nội dung văn bản câu hỏi
+  question_type            QuizQuestionType @default(multiple_choice) // Phân loại kiểu câu hỏi (multiple_choice, true_false...)
+  explanation              String? // Lời giải chi tiết / Hướng dẫn phương pháp giải giúp học sinh ôn luyện
+  source_lesson_id         String?          @db.Uuid // Khóa ngoại tùy chọn chỉ rõ câu hỏi trích từ bài giảng video nào
+  source_timestamp_seconds Int? // Mốc giây trong video bài giảng chứa kiến thức của câu hỏi
+  points                   Int              @default(1) @db.SmallInt // Điểm số tương ứng với câu hỏi (mặc định = 1)
+  order_index              Int              @default(0) // Thứ tự hiển thị của câu hỏi trong đề thi (0, 1, 2...)
 
   // 3. Timestamps
   created_at DateTime @default(now()) @db.Timestamptz // Thời điểm tạo câu hỏi
 
   // Relations
-  quiz    Quiz         @relation(fields: [quiz_id], references: [quiz_id], onDelete: Cascade)
-  options QuizOption[]
+  quiz          Quiz          @relation(fields: [quiz_id], references: [quiz_id], onDelete: Cascade)
+  source_lesson CourseLesson? @relation(fields: [source_lesson_id], references: [lesson_id], onDelete: SetNull)
+  options       QuizOption[]
 
   @@index([quiz_id, order_index], map: "idx_quiz_questions_quiz")
+  @@index([source_lesson_id], map: "idx_quiz_questions_source_lesson")
   @@map("quiz_questions")
 }
 
