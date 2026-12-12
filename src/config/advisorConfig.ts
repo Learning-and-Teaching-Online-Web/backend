@@ -41,7 +41,7 @@ export const advisorConfig = {
   },
 
   /** Chỉ giữ ứng viên có độ tương đồng không thấp hơn ứng viên tốt nhất quá mức này (loại thẻ lạc đề đi kèm). */
-  relativeSimilarityMargin: 0.06,
+  relativeSimilarityMargin: 0.05,
 
   /** Điểm cuối = relevance * relevanceWeight + business * businessWeight. */
   relevanceWeight: 0.75,

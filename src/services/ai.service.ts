@@ -17,7 +17,10 @@ import type {
   GenerateQuizPromptParams
 } from '../types/ai.types';
 import { normalizeL2 } from '../utils/vector.util';
-import { generateQuizJsonWithNvidia } from './nvidiaAi.service';
+import {
+  generateCompletionWithNvidia,
+  generateQuizJsonWithNvidia
+} from './nvidiaAi.service';
 
 /** Danh sách model dự phòng theo thứ tự ưu tiên nếu model chính bị 503 / 404 / trả rỗng. */
 export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
@@ -175,7 +178,11 @@ const NVIDIA_QUIZ_SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 export function shouldUseNvidiaForQuiz(): boolean {
-  return env.quizAiProvider === 'nvidia' && Boolean(env.nvidiaApiKey.trim());
+  return (env.quizAiProvider || '').trim().toLowerCase() === 'nvidia' && Boolean((env.nvidiaApiKey || '').trim());
+}
+
+export function shouldUseNvidiaForAdvisor(): boolean {
+  return (env.advisorAiProvider || '').trim().toLowerCase() === 'nvidia' && Boolean((env.nvidiaApiKey || '').trim());
 }
 
 export function getActiveQuizModelName(): string {
@@ -567,30 +574,87 @@ export async function embedTexts(
   return { vectors, model };
 }
 
+async function executeWithAdvisorNvidiaFallback<T>(params: {
+  prompt: string;
+  systemInstruction: string;
+  temperature: number;
+  responseFormat: 'text' | 'json_object';
+  options?: AiGenerationOptions;
+  transformNvidia: (rawText: string, modelUsed: string) => T;
+  runGeminiFallback: () => Promise<T>;
+}): Promise<T> {
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+  const startedAt = Date.now();
+
+  try {
+    const { rawText, modelUsed } = await generateCompletionWithNvidia({
+      systemInstruction: params.systemInstruction,
+      prompt: params.prompt,
+      temperature: params.temperature,
+      maxTokens: 1024,
+      responseFormat: params.responseFormat,
+      primaryModel: params.options?.model || env.nvidiaAdvisorModel || env.nvidiaQuizModel,
+      fallbackModels: params.options?.fallbackModels,
+      timeoutMs: env.nvidiaAdvisorTimeoutMs ?? 15000
+    });
+    const parsed = params.transformNvidia(rawText, modelUsed);
+    if (!isTestEnv) {
+      console.info(
+        `[aiService] Advisor thành công | provider=nvidia | format=${params.responseFormat} | model=${modelUsed} | ${Date.now() - startedAt}ms`
+      );
+    }
+    return parsed;
+  } catch (nvidiaError: unknown) {
+    if (!(env.geminiApiKey || '').trim()) {
+      throw nvidiaError;
+    }
+    console.warn(
+      `[aiService] NVIDIA NIM cho advisor (${params.responseFormat}) thất bại, fallback sang Gemini:`,
+      nvidiaError instanceof Error ? nvidiaError.message : String(nvidiaError)
+    );
+    return await params.runGeminiFallback();
+  }
+}
+
 export const aiService = {
   parseQuizAiResponse,
   embedTexts,
 
   /**
-   * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn (tự retry & fallback model).
+   * Gọi AI sinh văn bản thuần (mặc định Gemini; phạm vi 'advisor' ưu tiên NVIDIA NIM + fallback Gemini).
    */
   async generateText(prompt: string, options?: AiGenerationOptions): Promise<string> {
     if (!prompt || !prompt.trim()) {
       throw new Error('Prompt gửi tới Gemini không được để trống.');
     }
 
-    const { rawText } = await executeGenerateContentWithFallback({
-      contents: prompt,
-      config: buildConfig(options),
-      options,
-      expectJson: false
-    });
+    const runGemini = async () => {
+      const { rawText } = await executeGenerateContentWithFallback({
+        contents: prompt,
+        config: buildConfig(options),
+        options,
+        expectJson: false
+      });
+      return rawText;
+    };
 
-    return rawText;
+    if (options?.providerScope === 'advisor' && shouldUseNvidiaForAdvisor()) {
+      return await executeWithAdvisorNvidiaFallback({
+        prompt,
+        systemInstruction: options.systemInstruction || '',
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0.3,
+        responseFormat: 'text',
+        options,
+        transformNvidia: (rawText) => rawText,
+        runGeminiFallback: runGemini
+      });
+    }
+
+    return await runGemini();
   },
 
   /**
-   * Gọi Gemini với Structured Outputs (JSON Schema) từ prompt văn bản hoặc multimodal parts.
+   * Gọi AI với Structured Outputs JSON (mặc định Gemini; phạm vi 'advisor' ưu tiên NVIDIA NIM + fallback Gemini).
    */
   async generateJson<T>(
     contents: PartListUnion,
@@ -603,19 +667,48 @@ export const aiService = {
       throw new Error('Nội dung gửi tới Gemini không được để trống.');
     }
 
-    const { rawText, modelUsed } = await executeGenerateContentWithFallback({
-      contents,
-      config: buildConfig(options, {
-        responseMimeType: 'application/json',
-        responseSchema
-      }),
-      options,
-      expectJson: true
-    });
+    const runGemini = async () => {
+      const { rawText, modelUsed } = await executeGenerateContentWithFallback({
+        contents,
+        config: buildConfig(options, {
+          responseMimeType: 'application/json',
+          responseSchema
+        }),
+        options,
+        expectJson: true
+      });
 
-    const cleaned = stripJsonMarkdownFence(rawText);
-    const data = JSON.parse(cleaned) as T;
-    return { rawText, data, modelUsed };
+      const cleaned = stripJsonMarkdownFence(rawText);
+      const data = JSON.parse(cleaned) as T;
+      return { rawText, data, modelUsed };
+    };
+
+    if (
+      options?.providerScope === 'advisor' &&
+      shouldUseNvidiaForAdvisor() &&
+      typeof contents === 'string'
+    ) {
+      return await executeWithAdvisorNvidiaFallback({
+        prompt: contents,
+        systemInstruction:
+          options.systemInstruction ||
+          'Luôn trả về đúng một JSON object hợp lệ khớp cấu trúc được yêu cầu.',
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0,
+        responseFormat: 'json_object',
+        options,
+        transformNvidia: (rawText, modelUsed) => {
+          const cleaned = stripJsonMarkdownFence(rawText);
+          const data = JSON.parse(cleaned) as T;
+          if (typeof data !== 'object' || data === null) {
+            throw new Error('NVIDIA NIM trả về JSON không phải object hợp lệ.');
+          }
+          return { rawText, data, modelUsed };
+        },
+        runGeminiFallback: runGemini
+      });
+    }
+
+    return await runGemini();
   },
 
   /**
@@ -771,7 +864,7 @@ export const aiService = {
         }
         return nvidiaRawText;
       } catch (nvidiaError: unknown) {
-        if (!env.geminiApiKey.trim()) {
+        if (!(env.geminiApiKey || '').trim()) {
           throw nvidiaError;
         }
         console.warn(

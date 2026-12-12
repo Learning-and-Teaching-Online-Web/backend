@@ -595,4 +595,23 @@ describe('cleanIntentSlots', () => {
     expect(free.slots.max_price).toBe(0);
     expect(free.slots.min_price).toBeUndefined();
   });
+
+  it('khi không tìm thấy gia sư theo tên yêu cầu ➜ trả thông báo chưa tìm thấy, không gắn thẻ lạ và không gọi AI #2', async () => {
+    mockExtractIntent.mockResolvedValue(
+      makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any' } })
+    );
+    mockRetrieve.mockResolvedValue({
+      candidates: [],
+      policies: [],
+      confidence: 'LOW',
+      missing_slots: ['subject'],
+      unmatchedRequestedTutorName: 'Minh'
+    });
+
+    const result = await handleChat({ message: 'Có gia sư nào tên Minh không ?' });
+
+    expect(result.cards).toEqual([]);
+    expect(result.reply).toContain('chưa tìm thấy gia sư nào tên "Minh"');
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
 });

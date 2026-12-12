@@ -138,4 +138,15 @@ describe('groundingGuard — chặn bịa', () => {
     expect(result.reply).toBe('');
     expect(result.shouldFallback).toBe(true);
   });
+
+  it('bịa khẳng định có gia sư tên Minh khi tutorNames không có ai tên Minh ➜ shouldFallback = true', () => {
+    const result = groundingGuard('Có 3 gia sư có tên là Minh trong hệ thống.', {
+      ...allowed,
+      requestedTutorName: 'Minh',
+      tutorNames: ['Giảng viên PTIT N22DCCN080', 'Le Bắp']
+    });
+
+    expect(result.shouldFallback).toBe(true);
+    expect(result.violations).toBeGreaterThanOrEqual(1);
+  });
 });

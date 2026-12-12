@@ -324,4 +324,45 @@ describe('advisorRetriever — retrieve', () => {
     expect(mockSearchRepo.vectorSearch).not.toHaveBeenCalled();
     expect(mockPrisma.course.findMany).not.toHaveBeenCalled();
   });
+
+  it('hỏi gia sư theo tên nhưng DB không có ai trùng tên ➜ không trả gia sư lạ và gắn unmatchedRequestedTutorName', async () => {
+    mockSearchRepo.vectorSearch.mockResolvedValue([
+      { entity_type: 'tutor', entity_key: 't1', chunk_index: 0, score: 0.72 }
+    ]);
+    mockPrisma.tutorProfile.findMany.mockResolvedValue([
+      {
+        tutor_id: 't1',
+        full_name: 'Giảng viên PTIT N22DCCN080',
+        avatar_url: null,
+        university: 'PTIT',
+        major: 'CNTT',
+        rating: null,
+        teaching_mode: 'both',
+        grade_levels: ['grade_10']
+      }
+    ]);
+
+    const result = await retrieve(
+      makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any' } }),
+      'Có gia sư nào tên Minh không ?'
+    );
+
+    expect(result.candidates).toEqual([]);
+    expect(result.confidence).toBe('LOW');
+    expect(result.unmatchedRequestedTutorName).toBe('Minh');
+  });
+
+  it('khi có slots.subject, loại bỏ các khóa học lệch môn khi đã có khóa đúng môn', async () => {
+    mockSearchRepo.vectorSearch.mockResolvedValue([
+      courseHit('c-toan', 0.8),
+      courseHit('c-cpp', 0.79)
+    ]);
+    mockPrisma.course.findMany.mockResolvedValue([
+      courseRow('c-toan', { title: 'Toán lớp 9', subject_relation: { name: 'Toán' } }),
+      courseRow('c-cpp', { title: 'Khóa học video C++', subject_relation: { name: 'Lập trình & Web' } })
+    ]);
+
+    const result = await retrieve(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
+    expect(result.candidates.map((c) => c.kind === 'course' && c.course.course_id)).toEqual(['c-toan']);
+  });
 });

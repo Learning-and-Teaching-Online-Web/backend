@@ -42,12 +42,20 @@ export const env = {
     quizAiProvider:
         (process.env.QUIZ_AI_PROVIDER || '').trim().toLowerCase() ||
         (process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : 'gemini'),
+    advisorAiProvider:
+        (process.env.ADVISOR_AI_PROVIDER || '').trim().toLowerCase() ||
+        (process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : 'gemini'),
     nvidiaApiKey: process.env.NVIDIA_API_KEY || '',
     nvidiaBaseUrl: (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
     nvidiaQuizModel: process.env.NVIDIA_QUIZ_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    nvidiaAdvisorModel:
+        process.env.NVIDIA_ADVISOR_MODEL ||
+        process.env.NVIDIA_QUIZ_MODEL ||
+        'nvidia/nemotron-3.5-lightning-30b-a3b',
     nvidiaTimeoutMs: parseNonNegativeNumber(process.env.NVIDIA_TIMEOUT_MS, 45000),
+    nvidiaAdvisorTimeoutMs: parseNonNegativeNumber(process.env.NVIDIA_ADVISOR_TIMEOUT_MS, 15000),
     /** Số chiều vector của chỉ mục tư vấn (phải khớp cột vector(1536) trong catalog_embeddings). */
     advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
-    /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; 0 = tắt job. */
-    advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 30),
+    /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; mặc định 1440 phút (24 giờ); 0 = tắt job. */
+    advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 1440),
 };

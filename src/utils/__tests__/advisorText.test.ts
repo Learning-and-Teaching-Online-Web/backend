@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildEmbeddingCacheKey, collapseWhitespace, hashContent, normalizeVietnamese } from '../advisorText';
+import {
+  buildEmbeddingCacheKey,
+  collapseWhitespace,
+  courseMatchesRequestedSubject,
+  extractRequestedTutorName,
+  hashContent,
+  matchesNormalizedTokens,
+  normalizeVietnamese
+} from '../advisorText';
 
 describe('advisorText (BE-ADV-02)', () => {
   describe('normalizeVietnamese', () => {
@@ -61,6 +69,26 @@ describe('advisorText (BE-ADV-02)', () => {
       expect(buildEmbeddingCacheKey({ ...base, model: 'gemini-embedding-2' })).not.toBe(key);
       expect(buildEmbeddingCacheKey({ ...base, taskType: 'RETRIEVAL_DOCUMENT' })).not.toBe(key);
       expect(buildEmbeddingCacheKey({ ...base, dimension: 768 })).not.toBe(key);
+    });
+  });
+
+  describe('extractRequestedTutorName & matching helpers', () => {
+    it('trích đúng tên gia sư từ câu hỏi tiếng Việt và bỏ qua câu hỏi chung chung', () => {
+      expect(extractRequestedTutorName('Có gia sư nào tên Minh không ?')).toBe('Minh');
+      expect(extractRequestedTutorName('Tìm thầy tên là Nguyễn Văn An dạy Toán')).toBe('Nguyễn Văn An');
+      expect(extractRequestedTutorName('Có gia sư nào dạy Toán lớp 9 không?')).toBeNull();
+      expect(extractRequestedTutorName('Mình muốn tìm gia sư tại nhà')).toBeNull();
+    });
+
+    it('matchesNormalizedTokens khớp theo từ có/không dấu và không khớp nhầm người khác', () => {
+      expect(matchesNormalizedTokens('Nguyễn Văn Minh', 'Minh')).toBe(true);
+      expect(matchesNormalizedTokens('Giảng viên PTIT N22DCCN080', 'Minh')).toBe(false);
+      expect(matchesNormalizedTokens('Le Bắp', 'Minh')).toBe(false);
+    });
+
+    it('courseMatchesRequestedSubject lọc đúng khóa liên quan tới môn học', () => {
+      expect(courseMatchesRequestedSubject('Khóa học video C++', 'Lập trình & Web', 'C++')).toBe(true);
+      expect(courseMatchesRequestedSubject('Toán lớp 9 cơ bản', 'Toán', 'Tiếng Nhật')).toBe(false);
     });
   });
 });
