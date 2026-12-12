@@ -14,6 +14,8 @@ export const advisorConfig = {
 
   /** Số ứng viên tối đa trả về. */
   maxCandidates: 5,
+  /** Số thẻ tối đa hiển thị khi độ tự tin ở mức MEDIUM (giảm thẻ nhiễu đi kèm). */
+  hedgeMaxCards: 2,
   /** Số chính sách tối đa trả về cho câu hỏi về quy trình. */
   maxPolicies: 3,
   /** Số môn hiển thị trong danh mục gợi ý khi không tìm thấy gì. */

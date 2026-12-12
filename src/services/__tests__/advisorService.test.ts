@@ -581,6 +581,77 @@ describe('advisor.service — handleChat', () => {
       expect(passedHistory[7].content).toBe('tin 11');
     });
   });
+
+  describe('Lọc thẻ chặt theo tên riêng & độ tin cậy MEDIUM (Cách 1)', () => {
+    it('khi không tìm thấy gia sư theo tên yêu cầu ➜ trả thông báo chưa tìm thấy, không gắn thẻ lạ và không gọi AI #2', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [],
+        policies: [],
+        confidence: 'LOW',
+        missing_slots: ['subject'],
+        unmatchedRequestedTutorName: 'Minh'
+      });
+
+      const result = await handleChat({ message: 'Có gia sư nào tên Minh không ?' });
+
+      expect(result.cards).toEqual([]);
+      expect(result.reply).toContain('chưa tìm thấy gia sư nào tên "Minh"');
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('mức MEDIUM nhưng chỉ bám nhẹ ranh giới (similarity < 0.72 và lexical < 0.45) ➜ ẩn thẻ, chuyển sang hỏi lại', async () => {
+      mockExtractIntent.mockResolvedValue(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          {
+            kind: 'course',
+            course: makeCourse('c-weak'),
+            score: 0.65,
+            similarity: 0.65,
+            lexical_score: 0.1,
+            reasons: []
+          }
+        ],
+        policies: [],
+        confidence: 'MEDIUM',
+        missing_slots: ['grade_level']
+      });
+      mockFacets.mockResolvedValue([{ subject: 'Toán', course_count: 4 }]);
+
+      const result = await handleChat({ message: 'tìm khóa học Toán gì đó' });
+
+      expect(result.cards).toEqual([]);
+      expect(result.meta.mode).toBe('clarify');
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('mức MEDIUM với ứng viên mạnh (similarity >= 0.72) ➜ lọc bỏ thẻ phụ yếu và giới hạn tối đa 2 thẻ', async () => {
+      mockExtractIntent.mockResolvedValue(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          { kind: 'course', course: makeCourse('c-strong-1'), score: 0.92, similarity: 0.86, lexical_score: 0.2, reasons: [] },
+          { kind: 'course', course: makeCourse('c-strong-2'), score: 0.88, similarity: 0.81, lexical_score: 0.1, reasons: [] },
+          { kind: 'course', course: makeCourse('c-strong-3'), score: 0.85, similarity: 0.79, lexical_score: 0.1, reasons: [] },
+          { kind: 'course', course: makeCourse('c-noise'), score: 0.70, similarity: 0.66, lexical_score: 0.1, reasons: [] }
+        ],
+        policies: [],
+        confidence: 'MEDIUM',
+        missing_slots: ['grade_level']
+      });
+
+      const result = await handleChat({ message: 'học Toán' });
+
+      expect(result.meta.mode).toBe('hedge');
+      expect(result.cards).toHaveLength(2);
+      expect(result.cards.map((c) => (c.kind === 'course' ? c.course_id : ''))).toEqual([
+        'c-strong-1',
+        'c-strong-2'
+      ]);
+    });
+  });
 });
 
 describe('cleanIntentSlots', () => {
@@ -594,24 +665,5 @@ describe('cleanIntentSlots', () => {
     const free = cleanIntentSlots(intent, 'có khóa Python miễn phí không');
     expect(free.slots.max_price).toBe(0);
     expect(free.slots.min_price).toBeUndefined();
-  });
-
-  it('khi không tìm thấy gia sư theo tên yêu cầu ➜ trả thông báo chưa tìm thấy, không gắn thẻ lạ và không gọi AI #2', async () => {
-    mockExtractIntent.mockResolvedValue(
-      makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any' } })
-    );
-    mockRetrieve.mockResolvedValue({
-      candidates: [],
-      policies: [],
-      confidence: 'LOW',
-      missing_slots: ['subject'],
-      unmatchedRequestedTutorName: 'Minh'
-    });
-
-    const result = await handleChat({ message: 'Có gia sư nào tên Minh không ?' });
-
-    expect(result.cards).toEqual([]);
-    expect(result.reply).toContain('chưa tìm thấy gia sư nào tên "Minh"');
-    expect(mockGenerate).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ import {
   hashContent,
   normalizeVietnamese
 } from '../utils/advisorText';
+import { advisorConfig } from '../config/advisorConfig';
 import { getAdvisorPolicyEntries, type AdvisorPolicyEntry, type AdvisorPolicyId } from './advisorPolicy';
 import { getPolicySettings, type PolicySettings } from './systemConfig.service';
 import { aiService } from './ai.service';
@@ -505,6 +506,18 @@ async function handleClarify(
   };
 }
 
+function hasStrongEvidenceForCards(retrieval: RetrievalResult): boolean {
+  if (retrieval.confidence === 'HIGH') return retrieval.candidates.length > 0;
+  if (retrieval.confidence !== 'MEDIUM' || retrieval.candidates.length === 0) return false;
+
+  const bestSimilarity = Math.max(0, ...retrieval.candidates.map((c) => c.similarity));
+  const bestLexical = Math.max(0, ...retrieval.candidates.map((c) => c.lexical_score));
+  return (
+    bestSimilarity >= advisorConfig.confidence.highSimilarity ||
+    bestLexical >= advisorConfig.confidence.lexicalMedium
+  );
+}
+
 async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> {
   const slots = await applyPriceRefinement(context);
   const effective: ChatContext = { ...context, slots };
@@ -515,16 +528,33 @@ async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> 
     return handleClarify(effective, retrieval, false);
   }
 
-  const courses = retrieval.candidates.flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
-  const tutors = retrieval.candidates.flatMap((candidate) => (candidate.kind === 'tutor' ? [candidate.tutor] : []));
+  if (!hasStrongEvidenceForCards(retrieval)) {
+    return handleClarify(effective, retrieval, retrieval.candidates.length > 0);
+  }
+
+  const eligibleCandidates =
+    retrieval.confidence === 'MEDIUM'
+      ? retrieval.candidates.filter(
+          (c) =>
+            c.similarity >= advisorConfig.confidence.highSimilarity ||
+            c.lexical_score >= advisorConfig.confidence.lexicalMedium
+        )
+      : retrieval.candidates;
+
+  const courses = eligibleCandidates.flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
+  const tutors = eligibleCandidates.flatMap((candidate) => (candidate.kind === 'tutor' ? [candidate.tutor] : []));
   const ordered: AdvisorCard[] =
     context.intent.intent === 'find_tutor'
       ? [...tutors.map(toTutorCard), ...courses.map(toCourseCard)]
       : [...courses.map(toCourseCard), ...tutors.map(toTutorCard)];
-  const cards = ordered.slice(0, MAX_CARDS);
+  const maxCards =
+    retrieval.confidence === 'MEDIUM'
+      ? Math.min(MAX_CARDS, advisorConfig.hedgeMaxCards)
+      : MAX_CARDS;
+  const cards = ordered.slice(0, maxCards);
 
-  if (cards.length === 0 || retrieval.confidence === 'LOW') {
-    return handleClarify(effective, retrieval, cards.length > 0);
+  if (cards.length === 0) {
+    return handleClarify(effective, retrieval, false);
   }
 
   const shownCourses = courses.filter((course) => cards.some((card) => card.kind === 'course' && card.course_id === course.course_id));
