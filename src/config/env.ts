@@ -39,8 +39,15 @@ export const env = {
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
+    quizAiProvider:
+        (process.env.QUIZ_AI_PROVIDER || '').trim().toLowerCase() ||
+        (process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : 'gemini'),
+    nvidiaApiKey: process.env.NVIDIA_API_KEY || '',
+    nvidiaBaseUrl: (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
+    nvidiaQuizModel: process.env.NVIDIA_QUIZ_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    nvidiaTimeoutMs: parseNonNegativeNumber(process.env.NVIDIA_TIMEOUT_MS, 45000),
     /** Số chiều vector của chỉ mục tư vấn (phải khớp cột vector(1536) trong catalog_embeddings). */
     advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
     /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; 0 = tắt job. */
     advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 30),
-};
+};

@@ -71,29 +71,107 @@ export type LessonQuizViewPayload = SanitizedExamQuizPayload | TeacherPreviewExa
 
 const inFlightLessonQuizGen = new Map<string, Promise<SavedQuizWithQuestions>>();
 
-export function buildLessonQuizContext(lesson: QuizLessonContextRecord): string {
+export function parseTimestampToSeconds(rawTime: unknown): number | null {
+  if (typeof rawTime === 'number' && Number.isFinite(rawTime)) {
+    return Math.max(0, Math.floor(rawTime));
+  }
+  if (typeof rawTime !== 'string') return null;
+  const trimmed = rawTime.trim();
+  if (!trimmed) return null;
+
+  if (/^\d+$/.test(trimmed)) {
+    return Math.max(0, Number(trimmed));
+  }
+
+  const parts = trimmed.split(':').map((part) => Number(part));
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) {
+    return null;
+  }
+  if (parts.length === 2) {
+    return Math.floor(parts[0] * 60 + parts[1]);
+  }
+  if (parts.length === 3) {
+    return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  }
+  return null;
+}
+
+export function annotateTranscriptWithSeconds(transcript: string): string {
+  return transcript.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, (fullMatch, timeStr: string) => {
+    const seconds = parseTimestampToSeconds(timeStr);
+    return seconds !== null ? `[${timeStr} | ${seconds}s]` : fullMatch;
+  });
+}
+
+export function buildLessonQuizContext(
+  lesson: QuizLessonContextRecord,
+  options?: { maxTranscriptChars?: number }
+): string {
   const parts: string[] = [];
   const rawSummary = lesson.ai_summary as Partial<LessonAiSummaryData> | null;
+  const maxTranscriptChars = options?.maxTranscriptChars ?? 30000;
+  const hasTranscript = typeof lesson.transcript === 'string' && lesson.transcript.trim().length > 0;
+
+  if (hasTranscript) {
+    const annotatedTranscript = annotateTranscriptWithSeconds(
+      lesson.transcript!.trim().slice(0, maxTranscriptChars)
+    );
+    parts.push(`NỘI DUNG VIDEO ĐẦY ĐỦ (Transcript nguyên văn kèm mốc giây):\n${annotatedTranscript}`);
+  }
 
   if (rawSummary && typeof rawSummary === 'object') {
+    if (!hasTranscript && Array.isArray(rawSummary.timestamps) && rawSummary.timestamps.length > 0) {
+      const formattedTimestamps = rawSummary.timestamps
+        .map((ts) => {
+          const seconds = parseTimestampToSeconds(ts?.time);
+          const timeLabel = seconds !== null ? `${ts.time} | ${seconds}s` : String(ts?.time || '00:00');
+          return `- [${timeLabel}] ${ts?.title || ''}: ${ts?.detail || ''}`.trim();
+        })
+        .join('\n');
+      parts.push(`Các mốc thời gian tham chiếu trong video (kèm số giây):\n${formattedTimestamps}`);
+    }
     if (typeof rawSummary.overview === 'string' && rawSummary.overview.trim()) {
-      parts.push(`Tóm tắt tổng quan: ${rawSummary.overview.trim()}`);
+      parts.push(`Tóm tắt tổng quan (tham khảo thêm): ${rawSummary.overview.trim()}`);
     }
     if (Array.isArray(rawSummary.key_points) && rawSummary.key_points.length > 0) {
-      parts.push(`Kiến thức trọng tâm:\n- ${rawSummary.key_points.join('\n- ')}`);
+      parts.push(`Kiến thức trọng tâm (tham khảo thêm):\n- ${rawSummary.key_points.join('\n- ')}`);
     }
     if (Array.isArray(rawSummary.keywords) && rawSummary.keywords.length > 0) {
       parts.push(`Từ khóa: ${rawSummary.keywords.join(', ')}`);
     }
   }
 
-  if (typeof lesson.transcript === 'string' && lesson.transcript.trim()) {
-    parts.push(`Trích đoạn lời giảng:\n${lesson.transcript.trim().slice(0, 3000)}`);
-  } else if (parts.length === 0 && typeof lesson.description === 'string' && lesson.description.trim()) {
+  if (parts.length === 0 && typeof lesson.description === 'string' && lesson.description.trim()) {
     parts.push(`Mô tả bài học: ${lesson.description.trim()}`);
   }
 
   return parts.join('\n\n');
+}
+
+export function groundQuizQuestionsToLessons(
+  questions: GeneratedQuizPayload['questions'],
+  lessons: QuizLessonContextRecord[]
+): GeneratedQuizPayload['questions'] {
+  if (!Array.isArray(questions) || lessons.length === 0) return questions;
+  const validLessonIds = new Set(lessons.map((l) => l.lesson_id));
+  const fallbackLessonId = lessons.length === 1 ? lessons[0].lesson_id : null;
+
+  return questions.map((question) => {
+    const candidateId =
+      typeof question.source_lesson_id === 'string' ? question.source_lesson_id.trim() : '';
+    const resolvedLessonId = validLessonIds.has(candidateId) ? candidateId : fallbackLessonId;
+    const resolvedTimestamp =
+      typeof question.source_timestamp_seconds === 'number' &&
+      Number.isFinite(question.source_timestamp_seconds)
+        ? Math.max(0, Math.floor(question.source_timestamp_seconds))
+        : null;
+
+    return {
+      ...question,
+      source_lesson_id: resolvedLessonId,
+      source_timestamp_seconds: resolvedLessonId ? resolvedTimestamp : null
+    };
+  });
 }
 
 export function toTeacherPreviewQuizPayload(
@@ -179,13 +257,27 @@ async function generateAndSaveSharedQuiz(
     numQuestions,
     courseTitle: lesson.course.title,
     lessonTitle: lesson.title,
-    ...(lessonSummaryContext ? { lessonSummaryContext } : {})
+    ...(lessonSummaryContext
+      ? {
+          lessonSummaryContext,
+          lessonContexts: [
+            {
+              lessonId: lesson.lesson_id,
+              orderIndex: lesson.order_index ?? 1,
+              title: lesson.title,
+              summaryContext: lessonSummaryContext
+            }
+          ]
+        }
+      : {})
   });
 
   const quizPayload: GeneratedQuizPayload = parseQuizAiResponse(rawJson);
   if (!Array.isArray(quizPayload.questions) || quizPayload.questions.length === 0) {
     throw new QuizServiceError('AI không sinh được câu hỏi hợp lệ cho bài giảng này.', 502);
   }
+
+  const groundedQuestions = groundQuizQuestionsToLessons(quizPayload.questions, [lesson]);
 
   return await quizRepository.saveQuizWithQuestions({
     course_id: lesson.course_id,
@@ -196,8 +288,11 @@ async function generateAndSaveSharedQuiz(
     passing_score: passingScore,
     status: 'published',
     generated_by_ai: true,
-    ai_model_version: env.geminiModel,
-    questions: quizPayload.questions
+    ai_model_version:
+      env.quizAiProvider === 'nvidia' && env.nvidiaApiKey?.trim()
+        ? env.nvidiaQuizModel
+        : env.geminiModel,
+    questions: groundedQuestions
   });
 }
 

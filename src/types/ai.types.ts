@@ -8,6 +8,8 @@ export interface AiQuizOption {
 export interface AiQuizQuestion {
   question_text: string;
   explanation: string;
+  source_lesson_id?: string | null;
+  source_timestamp_seconds?: number | null;
   options: AiQuizOption[];
 }
 
@@ -16,13 +18,21 @@ export interface GeneratedQuizPayload {
   questions: AiQuizQuestion[];
 }
 
+export interface LessonQuizPromptContextItem {
+  lessonId: string;
+  orderIndex: number;
+  title: string;
+  summaryContext: string;
+}
+
 export interface GenerateQuizPromptParams {
-  topic: string;
+  topic?: string;
   difficulty?: QuizDifficulty;
   numQuestions?: number;
   courseTitle?: string;
   lessonTitle?: string;
   lessonSummaryContext?: string;
+  lessonContexts?: LessonQuizPromptContextItem[];
 }
 
 export interface AiGenerationOptions {
