@@ -275,3 +275,78 @@ export function extractLexicalKeywords(query: string): string {
 
   return tokens.join(' ');
 }
+
+export interface UnrealisticScheduleIssue {
+  reason: 'sessions_over_week' | 'sessions_out_of_price_range' | 'hours_unrealistic';
+  message: string;
+}
+
+const SESSIONS_PER_WEEK_BEFORE =
+  /(?:^|[^\p{L}\p{N}])(\d+)\s*(?:buoi|ngay|lan|tiet)\s*(?:(?:\/|\s*(?:moi|mot|tren))\s*(?:1\s*)?)?tuan(?=$|[^\p{L}\p{N}])/iu;
+const SESSIONS_PER_WEEK_AFTER =
+  /(?:^|[^\p{L}\p{N}])tuan\s*(?:hoc\s*)?(\d+)\s*(?:buoi|ngay|lan|tiet)(?=$|[^\p{L}\p{N}])/iu;
+const CLOCK_HOUR_PATTERN = /(?:^|[^\p{L}\p{N}])(\d{1,2})\s*[:h]\s*(\d{2})?(?=$|[^\p{L}\p{N}])/giu;
+const STUDY_DURATION_PATTERN =
+  /(?:^|[^\p{L}\p{N}])(\d+)\s*(?:h|gio|tieng)\s*(?:\/|moi|mot|tren|\s+1)?\s*(ngay|buoi)(?=$|[^\p{L}\p{N}])/iu;
+
+/**
+ * Phát hiện số buổi/tuần hoặc khung giờ/thời lượng học phi thực tế trong câu hỏi
+ * (VD: "8 ngày / 1 tuần", "25:00", "25 tiếng/ngày", "1 buổi/tuần", "7 buổi/tuần")
+ * để chặn Chatbox tự suy diễn hoặc tính nhầm học phí.
+ */
+export function detectUnrealisticScheduleQuery(message: string): UnrealisticScheduleIssue | null {
+  if (typeof message !== 'string' || !message.trim()) return null;
+  const normalized = normalizeVietnamese(message);
+
+  const sessionMatch =
+    SESSIONS_PER_WEEK_BEFORE.exec(normalized) ?? SESSIONS_PER_WEEK_AFTER.exec(normalized);
+  if (sessionMatch?.[1]) {
+    const count = Number(sessionMatch[1]);
+    if (Number.isFinite(count)) {
+      if (count > 7) {
+        return {
+          reason: 'sessions_over_week',
+          message:
+            `Một tuần chỉ có tối đa 7 ngày nên không thể xếp lịch ${count} buổi/tuần. ` +
+            'Hiện bảng giá tham khảo và lịch học gia sư tại nhà chuẩn trên hệ thống hỗ trợ từ 2 đến 5 buổi/tuần (mỗi buổi 90 phút với Giáo viên hoặc 120 phút với Sinh viên).'
+        };
+      }
+      if (count === 0 || count === 1 || count > 5) {
+        return {
+          reason: 'sessions_out_of_price_range',
+          message:
+            `Bảng học phí tham khảo chuẩn của hệ thống hiện chỉ áp dụng cho lịch từ 2 đến 5 buổi/tuần (chưa có mức giá tự động cho ${count} buổi/tuần). ` +
+            'Nếu bạn muốn mở lớp với số buổi khác trong phạm vi ≤ 7 ngày/tuần, bạn có thể ghi chú thêm trong form Tìm gia sư.'
+        };
+      }
+    }
+  }
+
+  const durationMatch = STUDY_DURATION_PATTERN.exec(normalized);
+  if (durationMatch?.[1] && durationMatch?.[2]) {
+    const hours = Number(durationMatch[1]);
+    const unit = durationMatch[2];
+    if (Number.isFinite(hours) && ((unit === 'ngay' && hours >= 24) || (unit === 'buoi' && hours > 6) || hours === 0)) {
+      return {
+        reason: 'hours_unrealistic',
+        message:
+          `Thời lượng ${hours} giờ/${unit} không phù hợp thực tế (một ngày chỉ có 24 giờ; mỗi buổi gia sư chuẩn kéo dài 90 phút với Giáo viên hoặc 120 phút với Sinh viên, trong khung giờ 07:00 – 20:30).`
+      };
+    }
+  }
+
+  for (const clockMatch of normalized.matchAll(CLOCK_HOUR_PATTERN)) {
+    const hour = Number(clockMatch[1]);
+    const minute = clockMatch[2] ? Number(clockMatch[2]) : 0;
+    if (Number.isFinite(hour) && (hour >= 24 || minute >= 60)) {
+      return {
+        reason: 'hours_unrealistic',
+        message:
+          `Khung giờ "${clockMatch[0].trim()}" không hợp lệ (giờ chuẩn phải trong 00:00 – 23:59). ` +
+          'Trên form Tìm gia sư, các khung giờ bắt đầu học được hỗ trợ từ 07:00 đến 20:30.'
+      };
+    }
+  }
+
+  return null;
+}

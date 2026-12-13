@@ -4,6 +4,7 @@ import {
   collapseWhitespace,
   containsNormalizedPhrase,
   courseMatchesRequestedSubject,
+  detectUnrealisticScheduleQuery,
   extractLexicalKeywords,
   extractRequestedTutorName,
   hashContent,
@@ -104,6 +105,14 @@ describe('advisorText (BE-ADV-02)', () => {
       expect(extractLexicalKeywords('Có khóa học nào cho môn Hóa không?')).toBe('Hóa');
       expect(extractLexicalKeywords('Có khóa online nào cho môn tiếng Anh không ?')).toBe('online tiếng Anh');
       expect(extractLexicalKeywords('Tìm khóa học lập trình C++ dưới 500k')).toBe('lập trình C++ 500k');
+    });
+
+    it('detectUnrealisticScheduleQuery bắt đúng lịch học hoặc giờ học phi thực tế', () => {
+      expect(detectUnrealisticScheduleQuery('Học phí offline 8 ngày/ 1 tuần bao nhiêu?')?.reason).toBe('sessions_over_week');
+      expect(detectUnrealisticScheduleQuery('Học 1 buổi/tuần giá sao?')?.reason).toBe('sessions_out_of_price_range');
+      expect(detectUnrealisticScheduleQuery('Học 25 tiếng/ngày được không?')?.reason).toBe('hours_unrealistic');
+      expect(detectUnrealisticScheduleQuery('Bắt đầu học lúc 25:00 nhé')?.reason).toBe('hours_unrealistic');
+      expect(detectUnrealisticScheduleQuery('Học phí offline 3 buổi/tuần bao nhiêu?')).toBeNull();
     });
   });
 });

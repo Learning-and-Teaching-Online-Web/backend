@@ -12,6 +12,7 @@ import type {
 } from '../types/advisor.types';
 import {
   collapseWhitespace,
+  detectUnrealisticScheduleQuery,
   extractRequestedTutorName,
   hashContent,
   normalizeVietnamese
@@ -687,6 +688,27 @@ async function safeReferencePrices(slots: AdvisorSlots): Promise<ReferencePrices
 }
 
 async function handleOfflineGuide(context: ChatContext): Promise<BranchResult> {
+  const scheduleIssue = detectUnrealisticScheduleQuery(context.message);
+  if (scheduleIssue) {
+    const prices = await safeReferencePrices({ ...context.slots, sessions_per_week: undefined });
+    const priceTable = prices && prices.rows.length > 0 ? buildOfflineFallback(undefined, prices) : '';
+    const reply = [
+      scheduleIssue.message,
+      priceTable,
+      'Bạn có thể bấm nút bên dưới để mở form Tìm gia sư và chọn lịch học phù hợp nhé.'
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    return {
+      mode: 'offline_guide',
+      reply,
+      cards: [toRequestFormCard()],
+      quick_replies: [],
+      confidence: 'HIGH'
+    };
+  }
+
   // Học Offline đi theo quy trình gửi yêu cầu mở lớp; vẫn tìm thêm khóa loại Offline nếu có.
   const searchCourses = context.intent.intent !== 'offline_guide';
   const retrieval = searchCourses ? await retrieve(context.intent) : null;
@@ -897,6 +919,10 @@ async function route(context: ChatContext): Promise<BranchResult> {
     if (purchase) return purchase;
   }
   if (intent === 'policy_faq') return handlePolicy(context);
+
+  if (detectUnrealisticScheduleQuery(context.message)) {
+    return handleOfflineGuide(context);
+  }
 
   const offlineSearch = context.slots.learning_mode === 'offline' && (intent === 'search_course' || intent === 'refine');
   if (intent === 'offline_guide' || offlineSearch) return handleOfflineGuide(context);

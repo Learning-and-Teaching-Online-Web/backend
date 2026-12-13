@@ -651,6 +651,23 @@ describe('advisor.service — handleChat', () => {
         'c-strong-2'
       ]);
     });
+
+    it('khi hỏi lịch phi thực tế ("8 ngày/ 1 tuần") ➜ cảnh báo rõ, không để AI suy diễn tính sai, kèm thẻ mở form', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'offline_guide', slots: { learning_mode: 'offline' } })
+      );
+      mockReferencePrices.mockResolvedValue({ grade_group: 'THCS (Lớp 6 - 9)', rows: [], missing: [] });
+
+      const result = await handleChat({ message: 'Học 8 ngày/ 1 tuần thì học phí sao?' });
+
+      expect(result.meta.mode).toBe('offline_guide');
+      expect(result.reply).toContain('tối đa 7 ngày');
+      expect(result.reply).toContain('2 đến 5 buổi/tuần');
+      expect(result.cards).toEqual([
+        { kind: 'action', action: 'open_request_form', label: 'Gửi yêu cầu mở lớp', url: '/tim-gia-su' }
+      ]);
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
   });
 });
 
