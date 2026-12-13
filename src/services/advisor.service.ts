@@ -562,7 +562,9 @@ async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> 
   const tutors = eligibleCandidates.flatMap((candidate) => (candidate.kind === 'tutor' ? [candidate.tutor] : []));
   const ordered: AdvisorCard[] =
     context.intent.intent === 'find_tutor'
-      ? [...tutors.map(toTutorCard), ...courses.map(toCourseCard)]
+      ? tutors.length > 0
+        ? tutors.map(toTutorCard)
+        : courses.map(toCourseCard)
       : [...courses.map(toCourseCard), ...tutors.map(toTutorCard)];
   const maxCards =
     retrieval.confidence === 'MEDIUM'
@@ -709,12 +711,14 @@ async function handleOfflineGuide(context: ChatContext): Promise<BranchResult> {
     };
   }
 
-  // Học Offline đi theo quy trình gửi yêu cầu mở lớp; vẫn tìm thêm khóa loại Offline nếu có.
+  // Học Offline đi theo quy trình gửi yêu cầu mở lớp; chỉ giữ khóa loại Offline nếu có, không kèm khóa Online/Video.
   const searchCourses = context.intent.intent !== 'offline_guide';
   const retrieval = searchCourses ? await retrieve(context.intent) : null;
 
   const policy = await getPolicySettings();
-  const courses = (retrieval?.candidates ?? []).flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
+  const courses = (retrieval?.candidates ?? []).flatMap((candidate) =>
+    candidate.kind === 'course' && candidate.course.course_type === 'offline' ? [candidate.course] : []
+  );
   const flow = getAdvisorPolicyEntries(policy).find((entry) => entry.id === 'offline_flow');
   const prices = await safeReferencePrices(context.slots);
   const draft = draftClassRequest(context.slots);
@@ -917,9 +921,15 @@ async function handlePickCard(context: ChatContext): Promise<BranchResult | null
 // Điều phối chính
 // ---------------------------------------------------------------------------
 
+const POLICY_QUESTION_PATTERN =
+  /\b(chinh sach|quy dinh|hoan tien|hoan lai|ky quy|escrow|huy lop|huy khoa|dieu khoan|quy trinh thanh toan|cach thanh toan)\b/;
+const OFFLINE_TUTOR_REQUEST_PATTERN =
+  /\b(mo lop|tao lop|yeu cau tim gia su|yeu cau mo lop|gia su tai nha|day kem tai nha|hoc offline|lop offline)\b/;
+
 async function route(context: ChatContext): Promise<BranchResult> {
   const { intent } = context.intent;
   const followupKind = context.intent.followup?.kind;
+  const normalizedMsg = normalizeVietnamese(context.message);
 
   if (intent === 'out_of_scope') return replyOutOfScope();
   if (intent === 'smalltalk') return replySmalltalk();
@@ -929,21 +939,36 @@ async function route(context: ChatContext): Promise<BranchResult> {
     followupKind === 'pick_card' ||
     (context.lastCardIds.length > 0 &&
       intent !== 'policy_faq' &&
-      PURCHASE_AFFORDABILITY_PATTERN.test(normalizeVietnamese(context.message)));
+      PURCHASE_AFFORDABILITY_PATTERN.test(normalizedMsg));
   if (isPurchaseFollowup) {
     const purchase = await handlePickCard(context);
     if (purchase) return purchase;
   }
 
   if (intent === 'my_status') return handleMyStatus(context);
-  if (intent === 'policy_faq') return handlePolicy(context);
+  if (
+    intent === 'policy_faq' ||
+    (intent !== 'offline_guide' &&
+      context.slots.learning_mode !== 'offline' &&
+      !OFFLINE_TUTOR_REQUEST_PATTERN.test(normalizedMsg) &&
+      POLICY_QUESTION_PATTERN.test(normalizedMsg))
+  ) {
+    return handlePolicy(context);
+  }
 
   if (detectUnrealisticScheduleQuery(context.message)) {
     return handleOfflineGuide(context);
   }
 
   const offlineSearch = context.slots.learning_mode === 'offline' && (intent === 'search_course' || intent === 'refine');
-  if (intent === 'offline_guide' || offlineSearch) return handleOfflineGuide(context);
+  const explicitOfflineTutorRequest =
+    context.slots.learning_mode !== 'online' &&
+    context.slots.learning_mode !== 'video' &&
+    !extractRequestedTutorName(context.message) &&
+    OFFLINE_TUTOR_REQUEST_PATTERN.test(normalizedMsg);
+  if (intent === 'offline_guide' || offlineSearch || explicitOfflineTutorRequest) {
+    return handleOfflineGuide(context);
+  }
 
   // search_course, refine, find_tutor và mọi ý định còn lại đều đi theo truy hồi khóa học/gia sư.
   return handleCatalogSearch(context);

@@ -691,6 +691,53 @@ describe('advisor.service — handleChat', () => {
       expect(result.cards[0]).toMatchObject({ kind: 'course', course_id: 'c1' });
       expect(mockRetrieve).not.toHaveBeenCalled();
     });
+
+    it('hỏi chính sách dù AI phân loại nhầm sang search_course ➜ vẫn vào policy và không kèm thẻ khóa học', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'any' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [{ kind: 'course', course: makeCourse('c-online'), score: 0.9, similarity: 0.9, lexical_score: 0.5, reasons: [] }],
+        policies: [{ policy_id: 'refund', title: 'Chính sách hoàn tiền', similarity: 0.9 }],
+        confidence: 'HIGH',
+        missing_slots: []
+      });
+      mockGenerate.mockResolvedValue('Chính sách hoàn tiền áp dụng trong 7 ngày.');
+
+      const result = await handleChat({ message: 'Chính sách hoàn tiền khóa học như thế nào?' });
+
+      expect(result.meta.mode).toBe('policy');
+      expect(result.cards).toEqual([]);
+    });
+
+    it('mở lớp offline / tìm gia sư dù retrieve trả về khóa online ➜ chỉ giữ thẻ mở form, không kèm khóa online', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'offline', subject: 'Toán' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          {
+            kind: 'course',
+            course: { ...makeCourse('c-online-only'), course_type: 'online' },
+            score: 0.9,
+            similarity: 0.9,
+            lexical_score: 0.5,
+            reasons: []
+          }
+        ],
+        policies: [],
+        confidence: 'HIGH',
+        missing_slots: []
+      });
+      mockGenerate.mockResolvedValue('Bạn có thể gửi yêu cầu mở lớp để tìm gia sư phù hợp.');
+
+      const result = await handleChat({ message: 'Mở lớp offline tìm gia sư Toán lớp 9' });
+
+      expect(result.meta.mode).toBe('offline_guide');
+      expect(result.cards).toEqual([
+        { kind: 'action', action: 'open_request_form', label: 'Gửi yêu cầu mở lớp', url: '/tim-gia-su' }
+      ]);
+    });
   });
 });
 
