@@ -269,17 +269,33 @@ function sanitizeSlots(slots: unknown): Partial<AdvisorSlots> {
 const FREE_PATTERN = /\b(mien phi|free|0 dong|khong ton phi|khong mat phi)\b/;
 const VAGUE_GOAL_PATTERN =
   /^(?:tim\s+(?:gia\s+su|khoa\s+hoc)|tu\s+van|hoc\s+tap|muon\s+hoc|tim\s+hieu|khong|none|null)$/;
+const SESSION_COUNT_MENTION_PATTERN = /\b(buoi|tuan|tiet)\b/;
+const PRICE_REFINE_MENTION_PATTERN = /\b(re|dat|thap|cao|giam|bot|tien|gia|mac|ngan sach|hoc phi)\b/;
 
 /**
- * Gemini đôi khi điền 0 cho ngân sách dù người dùng không nhắc tới giá, khiến tìm kiếm chỉ ra khóa miễn phí.
- * min_price = 0 vô nghĩa nên bỏ; max_price = 0 chỉ giữ khi người dùng thật sự nói về khóa miễn phí.
+ * AI đôi khi tự điền giá 0, số buổi/tuần hoặc refine_price dù người dùng không nhắc tới.
+ * Chặn hậu kiểm theo nội dung tin nhắn gốc để không làm sai bộ lọc tìm kiếm.
  */
 export function cleanIntentSlots(intent: AdvisorIntent, message: string): AdvisorIntent {
+  const normalizedMessage = normalizeVietnamese(message);
   const slots = { ...intent.slots };
   if (slots.min_price === 0) delete slots.min_price;
-  if (slots.max_price === 0 && !FREE_PATTERN.test(normalizeVietnamese(message))) delete slots.max_price;
+  if (slots.max_price === 0 && !FREE_PATTERN.test(normalizedMessage)) delete slots.max_price;
   if (slots.goal && VAGUE_GOAL_PATTERN.test(normalizeVietnamese(slots.goal))) delete slots.goal;
-  return { ...intent, slots };
+  if (slots.sessions_per_week !== undefined && !SESSION_COUNT_MENTION_PATTERN.test(normalizedMessage)) {
+    delete slots.sessions_per_week;
+  }
+
+  let cleanedFollowup = intent.followup;
+  if (cleanedFollowup?.kind === 'refine_price' && !PRICE_REFINE_MENTION_PATTERN.test(normalizedMessage)) {
+    cleanedFollowup = undefined;
+  }
+
+  return {
+    ...intent,
+    slots,
+    ...(cleanedFollowup ? { followup: cleanedFollowup } : { followup: undefined })
+  };
 }
 
 function resolveRole(user: AdvisorChatUser | null | undefined): AdvisorUserRole {

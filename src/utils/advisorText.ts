@@ -116,13 +116,47 @@ const SUBJECT_ALIAS_GROUPS: readonly (readonly string[])[] = [
   ['tieng anh', 'anh van', 'english', 'ielts', 'toeic', 'ngoai ngu'],
   ['lap trinh', 'cntt', 'cong nghe thong tin', 'c++', 'c#', 'java', 'python', 'javascript', 'react', 'sql', 'web', 'tin hoc'],
   ['toan', 'toan hoc', 'dai so', 'hinh hoc', 'giai tich'],
-  ['ly', 'vat ly', 'vat li'],
-  ['hoa', 'hoa hoc'],
-  ['van', 'ngu van', 'van hoc']
+  ['vat ly', 'vat li', 'ly'],
+  ['hoa hoc', 'hoa'],
+  ['ngu van', 'van hoc', 'van']
 ];
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Kiểm tra khóa học có liên quan đến môn học người dùng yêu cầu hay không.
+ * Kiểm tra cụm từ đã chuẩn hóa có xuất hiện ở ranh giới từ hoàn chỉnh hay không
+ * (tránh lỗi chuỗi con như "hoa" khớp nhầm bên trong "khoa", "ly" trong "quan ly").
+ */
+export function containsNormalizedPhrase(normalizedHaystack: string, normalizedPhrase: string): boolean {
+  const phrase = normalizedPhrase.trim();
+  if (!normalizedHaystack || !phrase) return false;
+  const pattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${escapeRegExp(phrase)}(?=$|[^\\p{L}\\p{N}+#])`,
+    'iu'
+  );
+  return pattern.test(normalizedHaystack);
+}
+
+const AMBIGUOUS_COMPOUND_EXCLUSIONS: Readonly<Record<string, readonly string[]>> = {
+  ly: ['quan ly', 'xu ly', 'tam ly', 'nguyen ly', 'dia ly'],
+  van: ['van phong', 'van hoa', 'van de', 'tu van'],
+  hoa: ['van hoa', 'so hoa', 'tu dong hoa']
+};
+
+function stripExcludedCompounds(normalizedHaystack: string, alias: string): string {
+  const exclusions = AMBIGUOUS_COMPOUND_EXCLUSIONS[alias];
+  if (!exclusions) return normalizedHaystack;
+  let cleaned = normalizedHaystack;
+  for (const compound of exclusions) {
+    cleaned = cleaned.replace(new RegExp(`(?:^|\\s)${escapeRegExp(compound)}(?=$|\\s|[^\\p{L}\\p{N}])`, 'giu'), ' ');
+  }
+  return collapseWhitespace(cleaned);
+}
+
+/**
+ * Kiểm tra khóa học có liên quan đến môn học người dùng yêu cầu hay không (khớp theo ranh giới từ).
  */
 export function courseMatchesRequestedSubject(
   courseTitle: string,
@@ -134,17 +168,110 @@ export function courseMatchesRequestedSubject(
 
   const hayNorm = normalizeVietnamese(`${courseSubject ?? ''} ${courseTitle}`);
   if (!hayNorm) return false;
-  if (hayNorm.includes(reqNorm) || matchesNormalizedTokens(hayNorm, reqNorm)) {
+  const hayForReq = stripExcludedCompounds(hayNorm, reqNorm);
+  if (containsNormalizedPhrase(hayForReq, reqNorm) || matchesNormalizedTokens(hayForReq, reqNorm)) {
     return true;
   }
 
   for (const group of SUBJECT_ALIAS_GROUPS) {
-    const reqInGroup = group.some((alias) => reqNorm.includes(alias) || alias === reqNorm);
+    const reqInGroup = group.some((alias) => containsNormalizedPhrase(reqNorm, alias));
     if (!reqInGroup) continue;
-    if (group.some((alias) => hayNorm.includes(alias))) {
+    if (
+      group.some((alias) =>
+        containsNormalizedPhrase(stripExcludedCompounds(hayNorm, alias), alias)
+      )
+    ) {
       return true;
     }
   }
 
   return false;
+}
+
+const LEXICAL_STOP_PHRASES: readonly string[] = [
+  'khóa học',
+  'khoa hoc',
+  'gia sư',
+  'gia su',
+  'lớp học',
+  'lop hoc',
+  'học phí',
+  'hoc phi',
+  'bao nhiêu',
+  'bao nhieu',
+  'tìm kiếm',
+  'tim kiem',
+  'tư vấn',
+  'tu van',
+  'trực tuyến',
+  'truc tuyen',
+  'tại nhà',
+  'tai nha'
+];
+
+const LEXICAL_STOP_WORDS = new Set([
+  'khoa',
+  'hoc',
+  'tim',
+  'muon',
+  'can',
+  'cho',
+  'voi',
+  'nao',
+  'khong',
+  'ko',
+  'co',
+  'giup',
+  'minh',
+  'toi',
+  'ban',
+  'duoi',
+  'tren',
+  'khoang',
+  'tam',
+  'nhung',
+  'cac',
+  'mot',
+  've',
+  'la',
+  'o',
+  'tai',
+  'cua',
+  'duoc',
+  'hay',
+  'nhe',
+  'a',
+  'mon',
+  'nay',
+  'kia',
+  'do',
+  'day',
+  'gi'
+]);
+
+/**
+ * Lọc bỏ các từ khung câu / stop-word tiếng Việt (như "khóa học", "tìm", "môn", "nào"...)
+ * trước khi đưa vào lexical search để tránh nhiễu điểm (VD: "khóa" đụng "hóa").
+ */
+export function extractLexicalKeywords(query: string): string {
+  if (typeof query !== 'string') return '';
+  let text = collapseWhitespace(query);
+  if (!text) return '';
+
+  for (const phrase of LEXICAL_STOP_PHRASES) {
+    const regex = new RegExp(`(?:^|\\s)${escapeRegExp(phrase)}(?=$|\\s|[?!.,;:])`, 'giu');
+    text = text.replace(regex, ' ');
+  }
+
+  const tokens = collapseWhitespace(text)
+    .replace(/[?!.,;:()[\]{}"']/g, ' ')
+    .split(/\s+/)
+    .filter((token) => {
+      if (!token) return false;
+      const norm = normalizeVietnamese(token);
+      if (!norm) return false;
+      return !LEXICAL_STOP_WORDS.has(norm);
+    });
+
+  return tokens.join(' ');
 }

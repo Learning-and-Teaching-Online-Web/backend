@@ -9,8 +9,8 @@ export const advisorConfig = {
   /** Số chunk lấy về từ mỗi lượt tìm vector / tìm theo ký tự. */
   vectorTopK: 20,
   lexicalTopK: 20,
-  /** Điểm word_similarity (pg_trgm) tối thiểu để một chunk được coi là khớp theo ký tự. */
-  lexicalMinScore: 0.25,
+  /** Điểm khớp từ khóa tối thiểu để một chunk được đưa vào kết quả lexicalSearch. */
+  lexicalMinScore: 0.35,
 
   /** Số ứng viên tối đa trả về. */
   maxCandidates: 5,

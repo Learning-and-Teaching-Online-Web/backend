@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEmbeddingCacheKey,
   collapseWhitespace,
+  containsNormalizedPhrase,
   courseMatchesRequestedSubject,
+  extractLexicalKeywords,
   extractRequestedTutorName,
   hashContent,
   matchesNormalizedTokens,
@@ -86,9 +88,22 @@ describe('advisorText (BE-ADV-02)', () => {
       expect(matchesNormalizedTokens('Le Bắp', 'Minh')).toBe(false);
     });
 
-    it('courseMatchesRequestedSubject lọc đúng khóa liên quan tới môn học', () => {
+    it('courseMatchesRequestedSubject lọc đúng khóa liên quan tới môn học và không khớp nhầm chuỗi con', () => {
       expect(courseMatchesRequestedSubject('Khóa học video C++', 'Lập trình & Web', 'C++')).toBe(true);
       expect(courseMatchesRequestedSubject('Toán lớp 9 cơ bản', 'Toán', 'Tiếng Nhật')).toBe(false);
+      // "hóa" nằm trong "khóa" và "lý" nằm trong "quản lý" không được khớp nhầm
+      expect(courseMatchesRequestedSubject('Khóa học lập trình C++', 'Lập trình & Web', 'Hóa')).toBe(false);
+      expect(courseMatchesRequestedSubject('Khóa học quản lý dự án', 'Kinh doanh', 'Lý')).toBe(false);
+      expect(courseMatchesRequestedSubject('Hóa học hữu cơ lớp 11', 'Hóa học', 'Hóa')).toBe(true);
+      expect(containsNormalizedPhrase('khoa hoc lap trinh', 'hoa')).toBe(false);
+      expect(containsNormalizedPhrase('hoa hoc lop 10', 'hoa')).toBe(true);
+    });
+
+    it('extractLexicalKeywords lọc bỏ stop-word ("khóa học", "tìm", "môn"...) và giữ nguyên từ khóa chuyên môn', () => {
+      expect(extractLexicalKeywords('Khóa học')).toBe('');
+      expect(extractLexicalKeywords('Có khóa học nào cho môn Hóa không?')).toBe('Hóa');
+      expect(extractLexicalKeywords('Có khóa online nào cho môn tiếng Anh không ?')).toBe('online tiếng Anh');
+      expect(extractLexicalKeywords('Tìm khóa học lập trình C++ dưới 500k')).toBe('lập trình C++ 500k');
     });
   });
 });

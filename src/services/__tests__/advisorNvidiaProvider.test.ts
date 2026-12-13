@@ -62,22 +62,20 @@ describe('Advisor hybrid NVIDIA NIM + Gemini provider', () => {
     env.geminiModel = snapshot.geminiModel;
   });
 
-  it('extractIntent gọi NVIDIA NIM trước và chuẩn hóa kết quả mà không tiêu tốn Gemini', async () => {
-    mockGenerateCompletionWithNvidia.mockResolvedValue({
+  it('extractIntent ưu tiên gọi NVIDIA NIM (Cách A) và chuẩn hóa kết quả mà không tiêu tốn Gemini', async () => {
+    mockGenerateCompletionWithNvidia.mockResolvedValueOnce({
       modelUsed: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       rawText: JSON.stringify({
         intent: 'search_course',
         learning_mode: 'online',
-        subject: 'Toán',
-        grade_level: 'lớp 9',
-        max_price: 500000,
-        rewritten_queries: ['khóa học Toán lớp 9 online dưới 500k'],
+        subject: 'Tiếng Anh',
+        rewritten_queries: ['khóa học tiếng Anh online'],
         missing_slots: ['goal'],
-        confidence: 0.92
+        confidence: 0.95
       })
     });
 
-    const intent = await extractIntent('Tìm khóa Toán lớp 9 online dưới 500k');
+    const intent = await extractIntent('Có khóa online nào cho môn tiếng Anh không ?');
 
     expect(mockGenerateCompletionWithNvidia).toHaveBeenCalledTimes(1);
     expect(mockGenerateCompletionWithNvidia).toHaveBeenCalledWith(
@@ -89,13 +87,61 @@ describe('Advisor hybrid NVIDIA NIM + Gemini provider', () => {
     );
     expect(mockGenerateContent).not.toHaveBeenCalled();
     expect(intent.intent).toBe('search_course');
-    expect(intent.slots.subject).toBe('Toán');
-    expect(intent.slots.grade_level).toBe('grade_9');
+    expect(intent.slots.subject).toBe('Tiếng Anh');
     expect(intent.slots.learning_mode).toBe('online');
-    expect(intent.slots.max_price).toBe(500000);
+    expect(intent.slots.max_price).toBeUndefined();
+    expect(intent.slots.sessions_per_week).toBeUndefined();
   });
 
-  it('generateText với providerScope="advisor" ưu tiên NVIDIA NIM và fallback sang Gemini khi NVIDIA lỗi', async () => {
+  it('extractIntent tự fallback sang Gemini nếu NVIDIA NIM trả JSON hỏng hoặc lỗi', async () => {
+    mockGenerateCompletionWithNvidia.mockResolvedValueOnce({
+      modelUsed: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      rawText: 'not-valid-json'
+    });
+    mockGenerateContent.mockResolvedValueOnce({
+      text: JSON.stringify({
+        intent: 'search_course',
+        learning_mode: 'online',
+        subject: 'Toán',
+        rewritten_queries: ['khóa học Toán online'],
+        missing_slots: ['grade_level'],
+        confidence: 0.9
+      })
+    });
+
+    const intent = await extractIntent('Tìm khóa Toán online');
+
+    expect(mockGenerateCompletionWithNvidia).toHaveBeenCalledTimes(1);
+    expect(mockGenerateContent).toHaveBeenCalledTimes(1);
+    expect(intent.slots.subject).toBe('Toán');
+    expect(intent.slots.learning_mode).toBe('online');
+  });
+
+  it('generateText với providerScope="advisor" (soạn câu trả lời) ưu tiên NVIDIA NIM mà không gọi Gemini', async () => {
+    mockGenerateCompletionWithNvidia.mockResolvedValueOnce({
+      modelUsed: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      rawText: 'Có 2 khóa Tiếng Anh online phù hợp với bạn nhé!'
+    });
+
+    const reply = await aiService.generateText('Soạn câu trả lời tư vấn', {
+      systemInstruction: 'Bạn là trợ lý tư vấn.',
+      temperature: 0.3,
+      providerScope: 'advisor'
+    });
+
+    expect(mockGenerateCompletionWithNvidia).toHaveBeenCalledTimes(1);
+    expect(mockGenerateCompletionWithNvidia).toHaveBeenCalledWith(
+      expect.objectContaining({
+        responseFormat: 'text',
+        maxTokens: 1024,
+        timeoutMs: 15000
+      })
+    );
+    expect(mockGenerateContent).not.toHaveBeenCalled();
+    expect(reply).toBe('Có 2 khóa Tiếng Anh online phù hợp với bạn nhé!');
+  });
+
+  it('generateText với providerScope="advisor" tự fallback sang Gemini khi NVIDIA NIM lỗi', async () => {
     mockGenerateCompletionWithNvidia.mockRejectedValueOnce(new Error('NVIDIA NIM timeout'));
     mockGenerateContent.mockResolvedValueOnce({ text: 'Câu trả lời fallback từ Gemini' });
 

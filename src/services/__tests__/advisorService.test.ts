@@ -666,4 +666,19 @@ describe('cleanIntentSlots', () => {
     expect(free.slots.max_price).toBe(0);
     expect(free.slots.min_price).toBeUndefined();
   });
+
+  it('cleanIntentSlots loại sessions_per_week và refine_price bịa khi tin nhắn không nhắc tới, nhưng giữ khi người dùng nói rõ', () => {
+    const hallucinated = makeIntent({
+      slots: { learning_mode: 'online', subject: 'Tiếng Anh', sessions_per_week: 2 },
+      followup: { kind: 'refine_price', card_indexes: [1] }
+    });
+
+    const cleaned = cleanIntentSlots(hallucinated, 'Có khóa online nào cho môn tiếng Anh không ?');
+    expect(cleaned.slots.sessions_per_week).toBeUndefined();
+    expect(cleaned.followup).toBeUndefined();
+
+    const validRefine = cleanIntentSlots(hallucinated, 'Tìm khóa rẻ hơn 3 buổi/tuần');
+    expect(validRefine.slots.sessions_per_week).toBe(2);
+    expect(validRefine.followup).toEqual({ kind: 'refine_price', card_indexes: [1] });
+  });
 });
