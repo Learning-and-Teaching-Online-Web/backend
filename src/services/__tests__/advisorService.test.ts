@@ -668,6 +668,29 @@ describe('advisor.service — handleChat', () => {
       ]);
       expect(mockGenerate).not.toHaveBeenCalled();
     });
+
+    it('khi đã có lastCardIds và user hỏi "tôi đủ tiền mua không?" dù AI quên followup pick_card ➜ chỉ trả đúng 1 thẻ khóa đang hỏi', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'online', subject: 'Toán' } })
+      );
+      mockFetchCourses.mockResolvedValue([makeCourse('c1', { price: 1800000 })]);
+      mockSnapshot.mockResolvedValue({
+        wallet_balance: 500000,
+        unpaid_bookings: [],
+        owned_course_ids: []
+      });
+
+      const result = await handleChat({
+        message: 'tôi đủ tiền mua không?',
+        lastCardIds: ['c1', 'c2'],
+        user: STUDENT
+      });
+
+      expect(result.meta.mode).toBe('purchase');
+      expect(result.cards.filter((c) => c.kind === 'course')).toHaveLength(1);
+      expect(result.cards[0]).toMatchObject({ kind: 'course', course_id: 'c1' });
+      expect(mockRetrieve).not.toHaveBeenCalled();
+    });
   });
 });
 

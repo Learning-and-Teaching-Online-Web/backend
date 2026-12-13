@@ -879,9 +879,21 @@ async function handleMyStatus(context: ChatContext): Promise<BranchResult> {
   };
 }
 
+const PURCHASE_AFFORDABILITY_PATTERN =
+  /(?:\bdu\s+tien\b|\bmua\s+(?:duoc|khoa|cai)\b|\bthanh\s+toan\s+(?:duoc|khoa|cai)\b|\bdang\s+ky\s+(?:duoc|khoa|cai)\b)/;
+
+function extractCardIndexFallback(message: string): number | undefined {
+  const norm = normalizeVietnamese(message);
+  if (/\b(?:dau\s+tien|thu\s+nhat)\b/.test(norm)) return 1;
+  if (/\bthu\s+hai\b/.test(norm)) return 2;
+  if (/\bthu\s+ba\b/.test(norm)) return 3;
+  const match = /\b(?:thu|so|cai|khoa)\s*([1-5])\b/.exec(norm);
+  return match ? Number(match[1]) : undefined;
+}
+
 /** Người dùng chọn 1 thẻ ("cái thứ 2", "mua khóa này") ➜ tư vấn mua theo vai trò và số dư ví. */
 async function handlePickCard(context: ChatContext): Promise<BranchResult | null> {
-  const index = context.intent.followup?.card_indexes[0] ?? 1;
+  const index = context.intent.followup?.card_indexes[0] ?? extractCardIndexFallback(context.message) ?? 1;
   const courseId = context.lastCardIds[index - 1];
   if (!courseId) return null;
 
@@ -911,13 +923,19 @@ async function route(context: ChatContext): Promise<BranchResult> {
 
   if (intent === 'out_of_scope') return replyOutOfScope();
   if (intent === 'smalltalk') return replySmalltalk();
-  if (intent === 'my_status') return handleMyStatus(context);
   if (intent === 'compare' || followupKind === 'compare') return handleCompare(context);
 
-  if (followupKind === 'pick_card') {
+  const isPurchaseFollowup =
+    followupKind === 'pick_card' ||
+    (context.lastCardIds.length > 0 &&
+      intent !== 'policy_faq' &&
+      PURCHASE_AFFORDABILITY_PATTERN.test(normalizeVietnamese(context.message)));
+  if (isPurchaseFollowup) {
     const purchase = await handlePickCard(context);
     if (purchase) return purchase;
   }
+
+  if (intent === 'my_status') return handleMyStatus(context);
   if (intent === 'policy_faq') return handlePolicy(context);
 
   if (detectUnrealisticScheduleQuery(context.message)) {
