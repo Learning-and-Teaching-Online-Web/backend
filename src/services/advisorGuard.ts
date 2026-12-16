@@ -1,4 +1,4 @@
-import { normalizeVietnamese } from '../utils/advisorText';
+import { matchesNormalizedTokens, normalizeVietnamese } from '../utils/advisorText';
 import {
   PLACEMENT_FEE_PERCENT,
   PLATFORM_FEE_PERCENT,
@@ -44,6 +44,10 @@ export interface AllowedFacts {
   amounts: readonly number[];
   /** Tỉ lệ phần trăm được phép thêm ngoài POLICY_PERCENTS. */
   percents?: readonly number[];
+  /** Tên gia sư cụ thể người dùng hỏi (nếu có); dùng để chặn AI khẳng định sai khi không có trong dữ liệu. */
+  requestedTutorName?: string | null;
+  /** Danh sách họ tên gia sư thực sự có trong <facts>. */
+  tutorNames?: readonly string[];
 }
 
 export interface GuardResult {
@@ -196,10 +200,29 @@ export function groundingGuard(reply: string, allowed: AllowedFacts): GuardResul
 
   const cleaned = text.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;!?])/g, '$1').trim();
   const tooShort = cleaned.length < GUARD_MIN_REPLY_CHARS;
+
+  // 7. Nếu người dùng hỏi đích danh tên gia sư nhưng trong <facts> không có ai trùng tên mà AI lại khẳng định có -> buộc fallback.
+  let hasHallucinatedNameClaim = false;
+  const reqName = allowed.requestedTutorName?.trim();
+  if (reqName) {
+    const hasRealMatch = (allowed.tutorNames ?? []).some((name) => matchesNormalizedTokens(name, reqName));
+    if (!hasRealMatch) {
+      const normalizedReply = normalizeVietnamese(cleaned);
+      const normalizedReq = normalizeVietnamese(reqName);
+      const hasNegativeQualifier = /\b(khong co|chua co|khong tim thay|chua tim thay|khong thay)\b/.test(
+        normalizedReply
+      );
+      if (normalizedReply.includes(normalizedReq) && !hasNegativeQualifier) {
+        hasHallucinatedNameClaim = true;
+        note(`hallucinated tutor name: ${reqName}`);
+      }
+    }
+  }
+
   return {
     reply: cleaned,
     violations,
-    shouldFallback: violations >= GUARD_FALLBACK_THRESHOLD || tooShort,
+    shouldFallback: violations >= GUARD_FALLBACK_THRESHOLD || tooShort || hasHallucinatedNameClaim,
     removed
   };
 }

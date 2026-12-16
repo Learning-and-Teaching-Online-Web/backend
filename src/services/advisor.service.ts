@@ -10,7 +10,14 @@ import type {
   AdvisorQuickReply,
   AdvisorSlots
 } from '../types/advisor.types';
-import { collapseWhitespace, hashContent, normalizeVietnamese } from '../utils/advisorText';
+import {
+  collapseWhitespace,
+  detectUnrealisticScheduleQuery,
+  extractRequestedTutorName,
+  hashContent,
+  normalizeVietnamese
+} from '../utils/advisorText';
+import { advisorConfig } from '../config/advisorConfig';
 import { getAdvisorPolicyEntries, type AdvisorPolicyEntry, type AdvisorPolicyId } from './advisorPolicy';
 import { getPolicySettings, type PolicySettings } from './systemConfig.service';
 import { aiService } from './ai.service';
@@ -198,7 +205,15 @@ function buildCacheKey(context: ChatContext): string | null {
   if (!CACHEABLE_INTENTS.includes(context.intent.intent)) return null;
   const queries = context.intent.rewritten_queries.map((query) => normalizeVietnamese(query)).sort();
   if (queries.length === 0) return null;
-  return hashContent(JSON.stringify({ intent: context.intent.intent, slots: sortedSlots(context.slots), queries }));
+  const requestedTutorName = extractRequestedTutorName(context.message);
+  return hashContent(
+    JSON.stringify({
+      intent: context.intent.intent,
+      slots: sortedSlots(context.slots),
+      queries,
+      ...(requestedTutorName ? { requestedTutorName: normalizeVietnamese(requestedTutorName) } : {})
+    })
+  );
 }
 
 function readCache(key: string): AdvisorHandleResult | null {
@@ -253,16 +268,35 @@ function sanitizeSlots(slots: unknown): Partial<AdvisorSlots> {
 }
 
 const FREE_PATTERN = /\b(mien phi|free|0 dong|khong ton phi|khong mat phi)\b/;
+const VAGUE_GOAL_PATTERN =
+  /^(?:tim\s+(?:gia\s+su|khoa\s+hoc)|tu\s+van|hoc\s+tap|muon\s+hoc|tim\s+hieu|khong|none|null)$/;
+const SESSION_COUNT_MENTION_PATTERN = /\b(buoi|tuan|tiet)\b/;
+const PRICE_REFINE_MENTION_PATTERN = /\b(re|dat|thap|cao|giam|bot|tien|gia|mac|ngan sach|hoc phi)\b/;
 
 /**
- * Gemini đôi khi điền 0 cho ngân sách dù người dùng không nhắc tới giá, khiến tìm kiếm chỉ ra khóa miễn phí.
- * min_price = 0 vô nghĩa nên bỏ; max_price = 0 chỉ giữ khi người dùng thật sự nói về khóa miễn phí.
+ * AI đôi khi tự điền giá 0, số buổi/tuần hoặc refine_price dù người dùng không nhắc tới.
+ * Chặn hậu kiểm theo nội dung tin nhắn gốc để không làm sai bộ lọc tìm kiếm.
  */
 export function cleanIntentSlots(intent: AdvisorIntent, message: string): AdvisorIntent {
+  const normalizedMessage = normalizeVietnamese(message);
   const slots = { ...intent.slots };
   if (slots.min_price === 0) delete slots.min_price;
-  if (slots.max_price === 0 && !FREE_PATTERN.test(normalizeVietnamese(message))) delete slots.max_price;
-  return { ...intent, slots };
+  if (slots.max_price === 0 && !FREE_PATTERN.test(normalizedMessage)) delete slots.max_price;
+  if (slots.goal && VAGUE_GOAL_PATTERN.test(normalizeVietnamese(slots.goal))) delete slots.goal;
+  if (slots.sessions_per_week !== undefined && !SESSION_COUNT_MENTION_PATTERN.test(normalizedMessage)) {
+    delete slots.sessions_per_week;
+  }
+
+  let cleanedFollowup = intent.followup;
+  if (cleanedFollowup?.kind === 'refine_price' && !PRICE_REFINE_MENTION_PATTERN.test(normalizedMessage)) {
+    cleanedFollowup = undefined;
+  }
+
+  return {
+    ...intent,
+    slots,
+    ...(cleanedFollowup ? { followup: cleanedFollowup } : { followup: undefined })
+  };
 }
 
 function resolveRole(user: AdvisorChatUser | null | undefined): AdvisorUserRole {
@@ -310,18 +344,19 @@ async function resolveClarification(
   return { clarification, facets };
 }
 
-/** Gemini #2: lỗi/quá tải ➜ null (để dùng câu mẫu). */
+/** AI #2 (ưu tiên NVIDIA NIM khi bật, fallback Gemini/câu mẫu). */
 async function generateAnswer(message: string, facts: Record<string, unknown>): Promise<string | null> {
   try {
     const text = await aiService.generateText(buildAnswerPrompt({ message, facts }), {
       systemInstruction: ANSWER_SYSTEM_INSTRUCTION,
-      temperature: ANSWER_TEMPERATURE
+      temperature: ANSWER_TEMPERATURE,
+      providerScope: 'advisor'
     });
     const trimmed = text?.trim();
     return trimmed ? trimmed : null;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    console.warn(`[advisor] Gemini #2 lỗi, dùng câu trả lời mẫu: ${reason}`);
+    console.warn(`[advisor] AI #2 lỗi, dùng câu trả lời mẫu: ${reason}`);
     return null;
   }
 }
@@ -351,10 +386,15 @@ async function composeGroundedReply(
   return { reply: guarded.reply, fallback_used: false, violations: guarded.violations };
 }
 
-function allowedFromCards(cards: readonly AdvisorCard[], extraAmounts: readonly number[] = []): AllowedFacts {
+function allowedFromCards(
+  cards: readonly AdvisorCard[],
+  extraAmounts: readonly number[] = [],
+  requestedTutorName?: string | null
+): AllowedFacts {
   const ids: string[] = [];
   const urls: string[] = [];
   const amounts: number[] = [...extraAmounts];
+  const tutorNames: string[] = [];
   for (const card of cards) {
     urls.push(card.url);
     if (card.kind === 'course') {
@@ -362,9 +402,15 @@ function allowedFromCards(cards: readonly AdvisorCard[], extraAmounts: readonly 
       amounts.push(card.price);
     } else if (card.kind === 'tutor') {
       ids.push(card.tutor_id);
+      tutorNames.push(card.full_name);
     }
   }
-  return { ids, urls, amounts };
+  return {
+    ids,
+    urls,
+    amounts,
+    ...(requestedTutorName ? { requestedTutorName, tutorNames } : {})
+  };
 }
 
 function userBudgetAmounts(slots: AdvisorSlots): number[] {
@@ -451,10 +497,16 @@ async function handleClarify(
   hasWeakResults: boolean
 ): Promise<BranchResult> {
   const { clarification, facets } = await resolveClarification(context, retrieval.missing_slots, retrieval.facets);
-  const lead = hasWeakResults
-    ? 'Mình chưa chắc đã hiểu đúng nhu cầu của bạn.'
-    : 'Hiện mình chưa tìm thấy khóa học nào khớp với mô tả của bạn.';
-  const closing = clarification ? '' : 'Bạn thử mô tả lại hoặc đổi tiêu chí (môn học, ngân sách, hình thức học) giúp mình nhé.';
+  const lead = retrieval.unmatchedRequestedTutorName
+    ? `Hiện chưa tìm thấy gia sư nào tên "${retrieval.unmatchedRequestedTutorName}" trên hệ thống.`
+    : hasWeakResults
+      ? 'Mình chưa chắc đã hiểu đúng nhu cầu của bạn.'
+      : 'Hiện mình chưa tìm thấy khóa học nào khớp với mô tả của bạn.';
+  const closing = clarification
+    ? ''
+    : retrieval.unmatchedRequestedTutorName
+      ? 'Bạn muốn tìm gia sư theo môn học, khối lớp hay hình thức học nào để mình gợi ý phù hợp nhé?'
+      : 'Bạn thử mô tả lại hoặc đổi tiêu chí (môn học, ngân sách, hình thức học) giúp mình nhé.';
   const reply = [lead, buildFacetsSentence(facets), clarification?.question ?? closing].filter(Boolean).join(' ');
 
   const quickReplies =
@@ -471,21 +523,57 @@ async function handleClarify(
   };
 }
 
+function hasStrongEvidenceForCards(retrieval: RetrievalResult): boolean {
+  if (retrieval.confidence === 'HIGH') return retrieval.candidates.length > 0;
+  if (retrieval.confidence !== 'MEDIUM' || retrieval.candidates.length === 0) return false;
+
+  const bestSimilarity = Math.max(0, ...retrieval.candidates.map((c) => c.similarity));
+  const bestLexical = Math.max(0, ...retrieval.candidates.map((c) => c.lexical_score));
+  return (
+    bestSimilarity >= advisorConfig.confidence.highSimilarity ||
+    bestLexical >= advisorConfig.confidence.lexicalMedium
+  );
+}
+
 async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> {
   const slots = await applyPriceRefinement(context);
   const effective: ChatContext = { ...context, slots };
-  const retrieval = await retrieve({ ...context.intent, slots });
+  const requestedTutorName = extractRequestedTutorName(context.message);
+  const retrieval = await retrieve({ ...context.intent, slots }, context.message);
 
-  const courses = retrieval.candidates.flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
-  const tutors = retrieval.candidates.flatMap((candidate) => (candidate.kind === 'tutor' ? [candidate.tutor] : []));
+  if (retrieval.unmatchedRequestedTutorName) {
+    return handleClarify(effective, retrieval, false);
+  }
+
+  if (!hasStrongEvidenceForCards(retrieval)) {
+    return handleClarify(effective, retrieval, retrieval.candidates.length > 0);
+  }
+
+  const eligibleCandidates =
+    retrieval.confidence === 'MEDIUM'
+      ? retrieval.candidates.filter(
+          (c) =>
+            c.similarity >= advisorConfig.confidence.highSimilarity ||
+            c.lexical_score >= advisorConfig.confidence.lexicalMedium
+        )
+      : retrieval.candidates;
+
+  const courses = eligibleCandidates.flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
+  const tutors = eligibleCandidates.flatMap((candidate) => (candidate.kind === 'tutor' ? [candidate.tutor] : []));
   const ordered: AdvisorCard[] =
     context.intent.intent === 'find_tutor'
-      ? [...tutors.map(toTutorCard), ...courses.map(toCourseCard)]
+      ? tutors.length > 0
+        ? tutors.map(toTutorCard)
+        : courses.map(toCourseCard)
       : [...courses.map(toCourseCard), ...tutors.map(toTutorCard)];
-  const cards = ordered.slice(0, MAX_CARDS);
+  const maxCards =
+    retrieval.confidence === 'MEDIUM'
+      ? Math.min(MAX_CARDS, advisorConfig.hedgeMaxCards)
+      : MAX_CARDS;
+  const cards = ordered.slice(0, maxCards);
 
-  if (cards.length === 0 || retrieval.confidence === 'LOW') {
-    return handleClarify(effective, retrieval, cards.length > 0);
+  if (cards.length === 0) {
+    return handleClarify(effective, retrieval, false);
   }
 
   const shownCourses = courses.filter((course) => cards.some((card) => card.kind === 'course' && card.course_id === course.course_id));
@@ -501,7 +589,7 @@ async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> 
   const grounded = await composeGroundedReply(
     context.message,
     facts,
-    allowedFromCards(cards, userBudgetAmounts(slots)),
+    allowedFromCards(cards, userBudgetAmounts(slots), requestedTutorName),
     buildCandidatesFallback(shownCourses, shownTutors, hedge)
   );
 
@@ -602,12 +690,35 @@ async function safeReferencePrices(slots: AdvisorSlots): Promise<ReferencePrices
 }
 
 async function handleOfflineGuide(context: ChatContext): Promise<BranchResult> {
-  // Học Offline đi theo quy trình gửi yêu cầu mở lớp; vẫn tìm thêm khóa loại Offline nếu có.
+  const scheduleIssue = detectUnrealisticScheduleQuery(context.message);
+  if (scheduleIssue) {
+    const prices = await safeReferencePrices({ ...context.slots, sessions_per_week: undefined });
+    const priceTable = prices && prices.rows.length > 0 ? buildOfflineFallback(undefined, prices) : '';
+    const reply = [
+      scheduleIssue.message,
+      priceTable,
+      'Bạn có thể bấm nút bên dưới để mở form Tìm gia sư và chọn lịch học phù hợp nhé.'
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    return {
+      mode: 'offline_guide',
+      reply,
+      cards: [toRequestFormCard()],
+      quick_replies: [],
+      confidence: 'HIGH'
+    };
+  }
+
+  // Học Offline đi theo quy trình gửi yêu cầu mở lớp; chỉ giữ khóa loại Offline nếu có, không kèm khóa Online/Video.
   const searchCourses = context.intent.intent !== 'offline_guide';
   const retrieval = searchCourses ? await retrieve(context.intent) : null;
 
   const policy = await getPolicySettings();
-  const courses = (retrieval?.candidates ?? []).flatMap((candidate) => (candidate.kind === 'course' ? [candidate.course] : []));
+  const courses = (retrieval?.candidates ?? []).flatMap((candidate) =>
+    candidate.kind === 'course' && candidate.course.course_type === 'offline' ? [candidate.course] : []
+  );
   const flow = getAdvisorPolicyEntries(policy).find((entry) => entry.id === 'offline_flow');
   const prices = await safeReferencePrices(context.slots);
   const draft = draftClassRequest(context.slots);
@@ -772,9 +883,21 @@ async function handleMyStatus(context: ChatContext): Promise<BranchResult> {
   };
 }
 
+const PURCHASE_AFFORDABILITY_PATTERN =
+  /(?:\bdu\s+tien\b|\bmua\s+(?:duoc|khoa|cai)\b|\bthanh\s+toan\s+(?:duoc|khoa|cai)\b|\bdang\s+ky\s+(?:duoc|khoa|cai)\b)/;
+
+function extractCardIndexFallback(message: string): number | undefined {
+  const norm = normalizeVietnamese(message);
+  if (/\b(?:dau\s+tien|thu\s+nhat)\b/.test(norm)) return 1;
+  if (/\bthu\s+hai\b/.test(norm)) return 2;
+  if (/\bthu\s+ba\b/.test(norm)) return 3;
+  const match = /\b(?:thu|so|cai|khoa)\s*([1-5])\b/.exec(norm);
+  return match ? Number(match[1]) : undefined;
+}
+
 /** Người dùng chọn 1 thẻ ("cái thứ 2", "mua khóa này") ➜ tư vấn mua theo vai trò và số dư ví. */
 async function handlePickCard(context: ChatContext): Promise<BranchResult | null> {
-  const index = context.intent.followup?.card_indexes[0] ?? 1;
+  const index = context.intent.followup?.card_indexes[0] ?? extractCardIndexFallback(context.message) ?? 1;
   const courseId = context.lastCardIds[index - 1];
   if (!courseId) return null;
 
@@ -798,23 +921,54 @@ async function handlePickCard(context: ChatContext): Promise<BranchResult | null
 // Điều phối chính
 // ---------------------------------------------------------------------------
 
+const POLICY_QUESTION_PATTERN =
+  /\b(chinh sach|quy dinh|hoan tien|hoan lai|ky quy|escrow|huy lop|huy khoa|dieu khoan|quy trinh thanh toan|cach thanh toan)\b/;
+const OFFLINE_TUTOR_REQUEST_PATTERN =
+  /\b(mo lop|tao lop|yeu cau tim gia su|yeu cau mo lop|gia su tai nha|day kem tai nha|hoc offline|lop offline)\b/;
+
 async function route(context: ChatContext): Promise<BranchResult> {
   const { intent } = context.intent;
   const followupKind = context.intent.followup?.kind;
+  const normalizedMsg = normalizeVietnamese(context.message);
 
   if (intent === 'out_of_scope') return replyOutOfScope();
   if (intent === 'smalltalk') return replySmalltalk();
-  if (intent === 'my_status') return handleMyStatus(context);
   if (intent === 'compare' || followupKind === 'compare') return handleCompare(context);
 
-  if (followupKind === 'pick_card') {
+  const isPurchaseFollowup =
+    followupKind === 'pick_card' ||
+    (context.lastCardIds.length > 0 &&
+      intent !== 'policy_faq' &&
+      PURCHASE_AFFORDABILITY_PATTERN.test(normalizedMsg));
+  if (isPurchaseFollowup) {
     const purchase = await handlePickCard(context);
     if (purchase) return purchase;
   }
-  if (intent === 'policy_faq') return handlePolicy(context);
+
+  if (intent === 'my_status') return handleMyStatus(context);
+  if (
+    intent === 'policy_faq' ||
+    (intent !== 'offline_guide' &&
+      context.slots.learning_mode !== 'offline' &&
+      !OFFLINE_TUTOR_REQUEST_PATTERN.test(normalizedMsg) &&
+      POLICY_QUESTION_PATTERN.test(normalizedMsg))
+  ) {
+    return handlePolicy(context);
+  }
+
+  if (detectUnrealisticScheduleQuery(context.message)) {
+    return handleOfflineGuide(context);
+  }
 
   const offlineSearch = context.slots.learning_mode === 'offline' && (intent === 'search_course' || intent === 'refine');
-  if (intent === 'offline_guide' || offlineSearch) return handleOfflineGuide(context);
+  const explicitOfflineTutorRequest =
+    context.slots.learning_mode !== 'online' &&
+    context.slots.learning_mode !== 'video' &&
+    !extractRequestedTutorName(context.message) &&
+    OFFLINE_TUTOR_REQUEST_PATTERN.test(normalizedMsg);
+  if (intent === 'offline_guide' || offlineSearch || explicitOfflineTutorRequest) {
+    return handleOfflineGuide(context);
+  }
 
   // search_course, refine, find_tutor và mọi ý định còn lại đều đi theo truy hồi khóa học/gia sư.
   return handleCatalogSearch(context);

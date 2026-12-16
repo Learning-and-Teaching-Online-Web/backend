@@ -43,6 +43,10 @@ export interface AiGenerationOptions {
   sleepImpl?: (ms: number) => Promise<void>;
   systemInstruction?: string;
   temperature?: number;
+  /** Phạm vi gọi AI: 'advisor' cho phép ưu tiên NVIDIA NIM + fallback Gemini; 'default' dùng Gemini. */
+  providerScope?: 'default' | 'advisor';
+  /** Ghim cố định một Gemini API key (dùng nội bộ cho vòng đời file media trên Gemini Files API). */
+  pinnedApiKey?: string;
 }
 
 /** Loại tác vụ khi tạo embedding (giúp Gemini tối ưu vector cho tài liệu hay cho câu truy vấn). */

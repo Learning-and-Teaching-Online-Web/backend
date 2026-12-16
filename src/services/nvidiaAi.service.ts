@@ -5,15 +5,19 @@ export const DEFAULT_NVIDIA_QUIZ_FALLBACK_MODELS: readonly string[] = [
   'mistralai/mistral-large-4-1t-a52b'
 ];
 
-export interface NvidiaQuizGenerationOptions {
+export interface NvidiaCompletionOptions {
   systemInstruction: string;
   prompt: string;
   temperature?: number;
+  maxTokens?: number;
+  responseFormat?: 'json_object' | 'text';
   primaryModel?: string;
   fallbackModels?: string[];
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
+
+export type NvidiaQuizGenerationOptions = NvidiaCompletionOptions;
 
 export interface NvidiaQuizGenerationResult {
   rawText: string;
@@ -53,13 +57,13 @@ export function buildNvidiaCandidateModels(
 }
 
 /**
- * Gọi NVIDIA NIM API (chuẩn OpenAI Chat Completions) để sinh JSON đề thi trắc nghiệm.
+ * Gọi NVIDIA NIM API (chuẩn OpenAI Chat Completions) cho cả JSON (Quiz/Intent) và text thuần (Advisor).
  * Hỗ trợ thử lần lượt model chính -> model fallback trên NVIDIA NIM với AbortController timeout.
  */
-export async function generateQuizJsonWithNvidia(
-  options: NvidiaQuizGenerationOptions
+export async function generateCompletionWithNvidia(
+  options: NvidiaCompletionOptions
 ): Promise<NvidiaQuizGenerationResult> {
-  const apiKey = env.nvidiaApiKey.trim();
+  const apiKey = (env.nvidiaApiKey || '').trim();
   if (!apiKey) {
     throw new Error('NVIDIA_API_KEY chưa được cấu hình trong biến môi trường (.env).');
   }
@@ -69,9 +73,11 @@ export async function generateQuizJsonWithNvidia(
     throw new Error('Môi trường Node.js hiện tại không hỗ trợ fetch cho NVIDIA NIM API.');
   }
 
-  const baseUrl = env.nvidiaBaseUrl.replace(/\/+$/, '');
+  const baseUrl = (env.nvidiaBaseUrl || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
   const endpoint = `${baseUrl}/chat/completions`;
   const timeoutMs = options.timeoutMs ?? env.nvidiaTimeoutMs ?? 45000;
+  const maxTokens = options.maxTokens ?? 4096;
+  const responseFormat = options.responseFormat ?? 'json_object';
   const candidateModels = buildNvidiaCandidateModels(options.primaryModel, options.fallbackModels);
 
   let lastError: unknown;
@@ -82,23 +88,30 @@ export async function generateQuizJsonWithNvidia(
       timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
     try {
+      const requestBody: Record<string, unknown> = {
+        model,
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
+        max_tokens: maxTokens,
+        chat_template_kwargs: { enable_thinking: false },
+        messages: [
+          ...(options.systemInstruction?.trim()
+            ? [{ role: 'system', content: options.systemInstruction }]
+            : []),
+          { role: 'user', content: options.prompt }
+        ]
+      };
+
+      if (responseFormat === 'json_object') {
+        requestBody.response_format = { type: 'json_object' };
+      }
+
       const response = await fetchFn(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`
         },
-        body: JSON.stringify({
-          model,
-          temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
-          max_tokens: 4096,
-          response_format: { type: 'json_object' },
-          chat_template_kwargs: { enable_thinking: false },
-          messages: [
-            { role: 'system', content: options.systemInstruction },
-            { role: 'user', content: options.prompt }
-          ]
-        }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal
       });
 
@@ -140,6 +153,18 @@ export async function generateQuizJsonWithNvidia(
   }
 
   const errMsg =
-    lastError instanceof Error ? lastError.message : 'Không thể sinh đề trắc nghiệm từ NVIDIA NIM.';
+    lastError instanceof Error ? lastError.message : 'Không thể sinh phản hồi từ NVIDIA NIM.';
   throw new Error(errMsg);
+}
+
+/**
+ * Wrapper tương thích ngược cho luồng sinh JSON trắc nghiệm qua NVIDIA NIM.
+ */
+export async function generateQuizJsonWithNvidia(
+  options: NvidiaQuizGenerationOptions
+): Promise<NvidiaQuizGenerationResult> {
+  return generateCompletionWithNvidia({
+    ...options,
+    responseFormat: 'json_object'
+  });
 }

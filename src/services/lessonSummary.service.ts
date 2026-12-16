@@ -9,7 +9,15 @@ import {
 import { Prisma } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../config/prisma';
-import { aiService, LESSON_SUMMARY_SCHEMA } from './ai.service';
+import {
+  aiService,
+  classifyGeminiError,
+  formatGeminiErrorMessage,
+  getOrderedCandidateApiKeys,
+  isGeminiKeyFailoverError,
+  LESSON_SUMMARY_SCHEMA,
+  markGeminiKeyFailure
+} from './ai.service';
 import type {
   LessonAiSummaryData,
   LessonSummaryDependencies,
@@ -551,6 +559,7 @@ async function analyzeUriWithOptionalChunking(params: {
   lessonTitle?: string;
   durationSeconds?: number | null;
   chunkDurationSeconds?: number;
+  pinnedApiKey?: string;
 }): Promise<LessonSummaryGenerationOutput> {
   const isAudioOnly = params.mimeType.startsWith('audio/');
   const chunkSize = params.chunkDurationSeconds || DEFAULT_VIDEO_CHUNK_SECONDS;
@@ -571,7 +580,8 @@ async function analyzeUriWithOptionalChunking(params: {
       LESSON_SUMMARY_SCHEMA,
       {
         systemInstruction: SUMMARY_SYSTEM_INSTRUCTION,
-        temperature: 0.2
+        temperature: 0.2,
+        pinnedApiKey: params.pinnedApiKey
       }
     );
     return normalizeLessonSummaryOutput(data);
@@ -609,7 +619,8 @@ async function analyzeUriWithOptionalChunking(params: {
       LESSON_SUMMARY_SCHEMA,
       {
         systemInstruction: SUMMARY_SYSTEM_INSTRUCTION,
-        temperature: 0.2
+        temperature: 0.2,
+        pinnedApiKey: params.pinnedApiKey
       }
     );
     chunkResults.push({
@@ -685,7 +696,6 @@ async function summarizeViaGeminiFilesApi(
   }
 ): Promise<LessonSummaryGenerationOutput> {
   const shouldDeleteLocalTemp = mediaFile.cleanupTempFile !== false;
-  let uploadedFileName: string | undefined;
 
   try {
     const stat = await fs.stat(mediaFile.filePath);
@@ -693,41 +703,70 @@ async function summarizeViaGeminiFilesApi(
       throw new Error('Dung lượng tệp vượt quá giới hạn tối đa 2 GB của Gemini Files API.');
     }
 
-    const uploaded = await aiService.uploadMediaFile(
-      mediaFile.filePath,
-      mediaFile.mimeType || inferMediaMimeType(mediaFile.filePath),
-      mediaFile.displayName || path.basename(mediaFile.filePath)
-    );
+    const candidateKeys = getOrderedCandidateApiKeys();
+    let lastFailoverError: unknown = null;
 
-    uploadedFileName = uploaded.name;
-    const activeFile = uploaded.name
-      ? await aiService.waitForMediaFileActive(uploaded.name, { sleepImpl: options.sleepImpl })
-      : uploaded;
+    for (let index = 0; index < candidateKeys.length; index += 1) {
+      const apiKey = candidateKeys[index];
+      let uploadedFileName: string | undefined;
 
-    const fileUri = activeFile.uri || uploaded.uri;
-    if (!fileUri) {
-      throw new Error('Gemini Files API không trả về URI hợp lệ cho tệp đã tải lên.');
-    }
-
-    const detectedDuration =
-      options.durationSeconds ??
-      parseDurationSecondsFromMetadata(activeFile.videoMetadata || uploaded.videoMetadata);
-
-    return await analyzeUriWithOptionalChunking({
-      fileUri,
-      mimeType: activeFile.mimeType || mediaFile.mimeType,
-      lessonTitle: options.lessonTitle,
-      durationSeconds: detectedDuration,
-      chunkDurationSeconds: options.chunkDurationSeconds
-    });
-  } finally {
-    if (uploadedFileName) {
       try {
-        await aiService.deleteMediaFile(uploadedFileName);
-      } catch (cleanupErr) {
-        console.warn('[lessonSummaryService] Không thể xóa file trên Gemini Files API:', cleanupErr);
+        const uploaded = await aiService.uploadMediaFile(
+          mediaFile.filePath,
+          mediaFile.mimeType || inferMediaMimeType(mediaFile.filePath),
+          mediaFile.displayName || path.basename(mediaFile.filePath),
+          apiKey
+        );
+
+        uploadedFileName = uploaded.name;
+        const activeFile = uploaded.name
+          ? await aiService.waitForMediaFileActive(uploaded.name, {
+              sleepImpl: options.sleepImpl,
+              apiKey
+            })
+          : uploaded;
+
+        const fileUri = activeFile.uri || uploaded.uri;
+        if (!fileUri) {
+          throw new Error('Gemini Files API không trả về URI hợp lệ cho tệp đã tải lên.');
+        }
+
+        const detectedDuration =
+          options.durationSeconds ??
+          parseDurationSecondsFromMetadata(activeFile.videoMetadata || uploaded.videoMetadata);
+
+        return await analyzeUriWithOptionalChunking({
+          fileUri,
+          mimeType: activeFile.mimeType || mediaFile.mimeType,
+          lessonTitle: options.lessonTitle,
+          durationSeconds: detectedDuration,
+          chunkDurationSeconds: options.chunkDurationSeconds,
+          pinnedApiKey: apiKey
+        });
+      } catch (err: unknown) {
+        if (isGeminiKeyFailoverError(err)) {
+          const kind = classifyGeminiError(err);
+          markGeminiKeyFailure(apiKey, kind === 'auth_failover' ? 'auth' : 'quota');
+          lastFailoverError = err;
+          if (index < candidateKeys.length - 1) {
+            continue;
+          }
+          throw new Error(formatGeminiErrorMessage(err));
+        }
+        throw err;
+      } finally {
+        if (uploadedFileName) {
+          try {
+            await aiService.deleteMediaFile(uploadedFileName, apiKey);
+          } catch (cleanupErr) {
+            console.warn('[lessonSummaryService] Không thể xóa file trên Gemini Files API:', cleanupErr);
+          }
+        }
       }
     }
+
+    throw new Error(formatGeminiErrorMessage(lastFailoverError));
+  } finally {
     if (shouldDeleteLocalTemp) {
       try {
         await fs.unlink(mediaFile.filePath);

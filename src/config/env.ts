@@ -9,6 +9,29 @@ function parseNonNegativeNumber(raw: string | undefined, fallback: number): numb
     return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+/**
+ * Thu thập danh sách Gemini API key từ biến môi trường:
+ * - `GEMINI_API_KEY` (key chính, vị trí #1)
+ * - `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, ... (sắp xếp theo số thứ tự tăng dần)
+ * Tự động loại bỏ giá trị rỗng và trùng lặp.
+ */
+export function collectGeminiApiKeys(source: NodeJS.ProcessEnv = process.env): string[] {
+    const numberedEntries = Object.entries(source)
+        .map(([name, value]) => {
+            const match = /^GEMINI_API_KEY_(\d+)$/.exec(name);
+            if (!match) return null;
+            return { index: Number(match[1]), value: (value || "").trim() };
+        })
+        .filter((entry): entry is { index: number; value: string } => Boolean(entry && entry.value))
+        .sort((a, b) => a.index - b.index)
+        .map((entry) => entry.value);
+
+    const ordered = [(source.GEMINI_API_KEY || "").trim(), ...numberedEntries].filter(Boolean);
+    return Array.from(new Set(ordered));
+}
+
+const initialGeminiApiKeys = collectGeminiApiKeys();
+
 export const env = {
     port: Number(process.env.PORT) || 5000,
 
@@ -36,18 +59,27 @@ export const env = {
         : (Number(process.env.ESCROW_PAYMENT_DEADLINE_HOURS) || 48) * 60,
     escrowExpirationCheckIntervalMinutes: Number(process.env.ESCROW_EXPIRATION_CHECK_INTERVAL_MINUTES) || 15,
 
-    geminiApiKey: process.env.GEMINI_API_KEY || '',
+    geminiApiKey: initialGeminiApiKeys[0] || '',
+    geminiApiKeys: initialGeminiApiKeys,
     geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
     quizAiProvider:
         (process.env.QUIZ_AI_PROVIDER || '').trim().toLowerCase() ||
         (process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : 'gemini'),
+    advisorAiProvider:
+        (process.env.ADVISOR_AI_PROVIDER || '').trim().toLowerCase() ||
+        (process.env.NVIDIA_API_KEY?.trim() ? 'nvidia' : 'gemini'),
     nvidiaApiKey: process.env.NVIDIA_API_KEY || '',
     nvidiaBaseUrl: (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
     nvidiaQuizModel: process.env.NVIDIA_QUIZ_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    nvidiaAdvisorModel:
+        process.env.NVIDIA_ADVISOR_MODEL ||
+        process.env.NVIDIA_QUIZ_MODEL ||
+        'nvidia/nemotron-3.5-lightning-30b-a3b',
     nvidiaTimeoutMs: parseNonNegativeNumber(process.env.NVIDIA_TIMEOUT_MS, 45000),
+    nvidiaAdvisorTimeoutMs: parseNonNegativeNumber(process.env.NVIDIA_ADVISOR_TIMEOUT_MS, 15000),
     /** Số chiều vector của chỉ mục tư vấn (phải khớp cột vector(1536) trong catalog_embeddings). */
     advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
-    /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; 0 = tắt job. */
-    advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 30),
+    /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; mặc định 1440 phút (24 giờ); 0 = tắt job. */
+    advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 1440),
 };

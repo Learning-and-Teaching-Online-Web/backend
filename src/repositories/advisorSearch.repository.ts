@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma';
 import type { AdvisorIndexEntityType } from '../types/advisor.types';
+import { extractLexicalKeywords, normalizeVietnamese } from '../utils/advisorText';
 import { toVectorLiteral } from '../utils/vector.util';
 
 /**
@@ -57,8 +58,9 @@ export const advisorSearchRepository = {
   },
 
   /**
-   * Tìm theo ký tự (pg_trgm) không phân biệt dấu: bắt tốt tên riêng, từ khóa hiếm mà vector bỏ sót.
-   * Dùng word_similarity vì câu truy vấn ngắn còn chunk thì dài.
+   * Tìm theo từ khóa hoàn chỉnh (PostgreSQL Full-Text `simple` + trọng số giữ dấu):
+   *  - Tách từ theo ranh giới từ nên "hóa" KHÔNG bao giờ khớp nhầm bên trong "khóa".
+   *  - Lọc stop-word ("khóa học", "tìm", "môn"...) trước khi tìm và ưu tiên khớp có dấu.
    */
   async lexicalSearch(
     query: string,
@@ -66,17 +68,62 @@ export const advisorSearchRepository = {
     k: number,
     minScore: number
   ): Promise<SearchHit[]> {
-    const text = query.trim();
-    if (!text || filters.entityTypes.length === 0 || k <= 0) {
+    const cleaned = extractLexicalKeywords(query);
+    if (!cleaned || filters.entityTypes.length === 0 || k <= 0) {
       return [];
     }
+
+    const accentedTokens = Array.from(
+      new Set(
+        cleaned
+          .toLowerCase()
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+    const unaccentTokens = Array.from(
+      new Set(
+        normalizeVietnamese(cleaned)
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+
+    if (unaccentTokens.length === 0) {
+      return [];
+    }
+
     const types = [...filters.entityTypes];
+    const unaccentCount = unaccentTokens.length;
+    const accentedCount = Math.max(1, accentedTokens.length);
+
     const rows = await prisma.$queryRaw<SearchRow[]>`
-      SELECT entity_type::text AS entity_type, entity_key, chunk_index,
-             word_similarity(unaccent(${text}), unaccent(content)) AS score
-      FROM catalog_embeddings
-      WHERE entity_type::text = ANY(${types}::text[])
-        AND word_similarity(unaccent(${text}), unaccent(content)) >= ${minScore}
+      WITH scored AS (
+        SELECT
+          entity_type::text AS entity_type,
+          entity_key,
+          chunk_index,
+          (
+            (
+              SELECT COUNT(*)::float
+              FROM unnest(${unaccentTokens}::text[]) AS t(tok)
+              WHERE to_tsvector('simple', unaccent(content)) @@ plainto_tsquery('simple', t.tok)
+            ) / ${unaccentCount}::float * 0.80
+            +
+            (
+              SELECT COUNT(*)::float
+              FROM unnest(${accentedTokens}::text[]) AS t(tok)
+              WHERE to_tsvector('simple', content) @@ plainto_tsquery('simple', t.tok)
+            ) / ${accentedCount}::float * 0.20
+          ) AS score
+        FROM catalog_embeddings
+        WHERE entity_type::text = ANY(${types}::text[])
+      )
+      SELECT entity_type, entity_key, chunk_index, score
+      FROM scored
+      WHERE score >= ${minScore}
       ORDER BY score DESC
       LIMIT ${k}
     `;

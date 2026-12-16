@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { env } from '../../config/env';
 import {
   buildNvidiaCandidateModels,
+  generateCompletionWithNvidia,
   generateQuizJsonWithNvidia
 } from '../nvidiaAi.service';
 
@@ -125,5 +126,31 @@ describe('nvidiaAi.service – NVIDIA NIM Quiz Generation', () => {
         prompt: 'Tạo câu hỏi'
       })
     ).rejects.toThrow('NVIDIA_API_KEY');
+  });
+
+  it('generateCompletionWithNvidia hỗ trợ responseFormat="text" không ép json_object và áp dụng maxTokens', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          choices: [{ message: { content: 'Mình gợi ý bạn khóa Toán 9 nhé!' } }]
+        })
+    }) as unknown as typeof fetch;
+
+    const result = await generateCompletionWithNvidia({
+      systemInstruction: 'Bạn là trợ lý tư vấn.',
+      prompt: 'Tư vấn khóa Toán',
+      temperature: 0.3,
+      maxTokens: 1024,
+      responseFormat: 'text',
+      fetchImpl: mockFetch
+    });
+
+    expect(result.rawText).toBe('Mình gợi ý bạn khóa Toán 9 nhé!');
+    const [, init] = vi.mocked(mockFetch).mock.calls[0];
+    const parsedBody = JSON.parse(String(init?.body));
+    expect(parsedBody.response_format).toBeUndefined();
+    expect(parsedBody.max_tokens).toBe(1024);
   });
 });

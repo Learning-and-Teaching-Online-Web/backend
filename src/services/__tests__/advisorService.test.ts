@@ -581,6 +581,164 @@ describe('advisor.service — handleChat', () => {
       expect(passedHistory[7].content).toBe('tin 11');
     });
   });
+
+  describe('Lọc thẻ chặt theo tên riêng & độ tin cậy MEDIUM (Cách 1)', () => {
+    it('khi không tìm thấy gia sư theo tên yêu cầu ➜ trả thông báo chưa tìm thấy, không gắn thẻ lạ và không gọi AI #2', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [],
+        policies: [],
+        confidence: 'LOW',
+        missing_slots: ['subject'],
+        unmatchedRequestedTutorName: 'Minh'
+      });
+
+      const result = await handleChat({ message: 'Có gia sư nào tên Minh không ?' });
+
+      expect(result.cards).toEqual([]);
+      expect(result.reply).toContain('chưa tìm thấy gia sư nào tên "Minh"');
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('mức MEDIUM nhưng chỉ bám nhẹ ranh giới (similarity < 0.72 và lexical < 0.45) ➜ ẩn thẻ, chuyển sang hỏi lại', async () => {
+      mockExtractIntent.mockResolvedValue(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          {
+            kind: 'course',
+            course: makeCourse('c-weak'),
+            score: 0.65,
+            similarity: 0.65,
+            lexical_score: 0.1,
+            reasons: []
+          }
+        ],
+        policies: [],
+        confidence: 'MEDIUM',
+        missing_slots: ['grade_level']
+      });
+      mockFacets.mockResolvedValue([{ subject: 'Toán', course_count: 4 }]);
+
+      const result = await handleChat({ message: 'tìm khóa học Toán gì đó' });
+
+      expect(result.cards).toEqual([]);
+      expect(result.meta.mode).toBe('clarify');
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('mức MEDIUM với ứng viên mạnh (similarity >= 0.72) ➜ lọc bỏ thẻ phụ yếu và giới hạn tối đa 2 thẻ', async () => {
+      mockExtractIntent.mockResolvedValue(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          { kind: 'course', course: makeCourse('c-strong-1'), score: 0.92, similarity: 0.86, lexical_score: 0.2, reasons: [] },
+          { kind: 'course', course: makeCourse('c-strong-2'), score: 0.88, similarity: 0.81, lexical_score: 0.1, reasons: [] },
+          { kind: 'course', course: makeCourse('c-strong-3'), score: 0.85, similarity: 0.79, lexical_score: 0.1, reasons: [] },
+          { kind: 'course', course: makeCourse('c-noise'), score: 0.70, similarity: 0.66, lexical_score: 0.1, reasons: [] }
+        ],
+        policies: [],
+        confidence: 'MEDIUM',
+        missing_slots: ['grade_level']
+      });
+
+      const result = await handleChat({ message: 'học Toán' });
+
+      expect(result.meta.mode).toBe('hedge');
+      expect(result.cards).toHaveLength(2);
+      expect(result.cards.map((c) => (c.kind === 'course' ? c.course_id : ''))).toEqual([
+        'c-strong-1',
+        'c-strong-2'
+      ]);
+    });
+
+    it('khi hỏi lịch phi thực tế ("8 ngày/ 1 tuần") ➜ cảnh báo rõ, không để AI suy diễn tính sai, kèm thẻ mở form', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'offline_guide', slots: { learning_mode: 'offline' } })
+      );
+      mockReferencePrices.mockResolvedValue({ grade_group: 'THCS (Lớp 6 - 9)', rows: [], missing: [] });
+
+      const result = await handleChat({ message: 'Học 8 ngày/ 1 tuần thì học phí sao?' });
+
+      expect(result.meta.mode).toBe('offline_guide');
+      expect(result.reply).toContain('tối đa 7 ngày');
+      expect(result.reply).toContain('2 đến 5 buổi/tuần');
+      expect(result.cards).toEqual([
+        { kind: 'action', action: 'open_request_form', label: 'Gửi yêu cầu mở lớp', url: '/tim-gia-su' }
+      ]);
+      expect(mockGenerate).not.toHaveBeenCalled();
+    });
+
+    it('khi đã có lastCardIds và user hỏi "tôi đủ tiền mua không?" dù AI quên followup pick_card ➜ chỉ trả đúng 1 thẻ khóa đang hỏi', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'online', subject: 'Toán' } })
+      );
+      mockFetchCourses.mockResolvedValue([makeCourse('c1', { price: 1800000 })]);
+      mockSnapshot.mockResolvedValue({
+        wallet_balance: 500000,
+        unpaid_bookings: [],
+        owned_course_ids: []
+      });
+
+      const result = await handleChat({
+        message: 'tôi đủ tiền mua không?',
+        lastCardIds: ['c1', 'c2'],
+        user: STUDENT
+      });
+
+      expect(result.meta.mode).toBe('purchase');
+      expect(result.cards.filter((c) => c.kind === 'course')).toHaveLength(1);
+      expect(result.cards[0]).toMatchObject({ kind: 'course', course_id: 'c1' });
+      expect(mockRetrieve).not.toHaveBeenCalled();
+    });
+
+    it('hỏi chính sách dù AI phân loại nhầm sang search_course ➜ vẫn vào policy và không kèm thẻ khóa học', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'any' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [{ kind: 'course', course: makeCourse('c-online'), score: 0.9, similarity: 0.9, lexical_score: 0.5, reasons: [] }],
+        policies: [{ policy_id: 'refund', title: 'Chính sách hoàn tiền', similarity: 0.9 }],
+        confidence: 'HIGH',
+        missing_slots: []
+      });
+      mockGenerate.mockResolvedValue('Chính sách hoàn tiền áp dụng trong 7 ngày.');
+
+      const result = await handleChat({ message: 'Chính sách hoàn tiền khóa học như thế nào?' });
+
+      expect(result.meta.mode).toBe('policy');
+      expect(result.cards).toEqual([]);
+    });
+
+    it('mở lớp offline / tìm gia sư dù retrieve trả về khóa online ➜ chỉ giữ thẻ mở form, không kèm khóa online', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'offline', subject: 'Toán' } })
+      );
+      mockRetrieve.mockResolvedValue({
+        candidates: [
+          {
+            kind: 'course',
+            course: { ...makeCourse('c-online-only'), course_type: 'online' },
+            score: 0.9,
+            similarity: 0.9,
+            lexical_score: 0.5,
+            reasons: []
+          }
+        ],
+        policies: [],
+        confidence: 'HIGH',
+        missing_slots: []
+      });
+      mockGenerate.mockResolvedValue('Bạn có thể gửi yêu cầu mở lớp để tìm gia sư phù hợp.');
+
+      const result = await handleChat({ message: 'Mở lớp offline tìm gia sư Toán lớp 9' });
+
+      expect(result.meta.mode).toBe('offline_guide');
+      expect(result.cards).toEqual([
+        { kind: 'action', action: 'open_request_form', label: 'Gửi yêu cầu mở lớp', url: '/tim-gia-su' }
+      ]);
+    });
+  });
 });
 
 describe('cleanIntentSlots', () => {
@@ -594,5 +752,20 @@ describe('cleanIntentSlots', () => {
     const free = cleanIntentSlots(intent, 'có khóa Python miễn phí không');
     expect(free.slots.max_price).toBe(0);
     expect(free.slots.min_price).toBeUndefined();
+  });
+
+  it('cleanIntentSlots loại sessions_per_week và refine_price bịa khi tin nhắn không nhắc tới, nhưng giữ khi người dùng nói rõ', () => {
+    const hallucinated = makeIntent({
+      slots: { learning_mode: 'online', subject: 'Tiếng Anh', sessions_per_week: 2 },
+      followup: { kind: 'refine_price', card_indexes: [1] }
+    });
+
+    const cleaned = cleanIntentSlots(hallucinated, 'Có khóa online nào cho môn tiếng Anh không ?');
+    expect(cleaned.slots.sessions_per_week).toBeUndefined();
+    expect(cleaned.followup).toBeUndefined();
+
+    const validRefine = cleanIntentSlots(hallucinated, 'Tìm khóa rẻ hơn 3 buổi/tuần');
+    expect(validRefine.slots.sessions_per_week).toBe(2);
+    expect(validRefine.followup).toEqual({ kind: 'refine_price', card_indexes: [1] });
   });
 });

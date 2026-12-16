@@ -17,7 +17,10 @@ import type {
   GenerateQuizPromptParams
 } from '../types/ai.types';
 import { normalizeL2 } from '../utils/vector.util';
-import { generateQuizJsonWithNvidia } from './nvidiaAi.service';
+import {
+  generateCompletionWithNvidia,
+  generateQuizJsonWithNvidia
+} from './nvidiaAi.service';
 
 /** Danh sách model dự phòng theo thứ tự ưu tiên nếu model chính bị 503 / 404 / trả rỗng. */
 export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
@@ -28,9 +31,12 @@ export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
 
 const DEFAULT_RETRY_DELAY_MS =
   process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST) ? 0 : 1500;
+const QUOTA_COOLDOWN_MS = 60_000;
+const AUTH_ERROR_COOLDOWN_MS = 30 * 60_000;
 
-let cachedClient: GoogleGenAI | null = null;
-let cachedApiKey = '';
+const geminiClientCache = new Map<string, GoogleGenAI>();
+const geminiKeyCooldownUntil = new Map<string, number>();
+let activeGeminiApiKey = '';
 
 /**
  * Schema chuẩn dùng để ép Gemini trả về JSON đề thi trắc nghiệm có cấu trúc cố định.
@@ -175,33 +181,144 @@ const NVIDIA_QUIZ_SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 export function shouldUseNvidiaForQuiz(): boolean {
-  return env.quizAiProvider === 'nvidia' && Boolean(env.nvidiaApiKey.trim());
+  return (env.quizAiProvider || '').trim().toLowerCase() === 'nvidia' && Boolean((env.nvidiaApiKey || '').trim());
+}
+
+export function shouldUseNvidiaForAdvisor(): boolean {
+  return (env.advisorAiProvider || '').trim().toLowerCase() === 'nvidia' && Boolean((env.nvidiaApiKey || '').trim());
 }
 
 export function getActiveQuizModelName(): string {
   return shouldUseNvidiaForQuiz() ? env.nvidiaQuizModel : env.geminiModel;
 }
 
-export function getGeminiClient(): GoogleGenAI {
-  const apiKey = env.geminiApiKey.trim();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY chưa được cấu hình trong biến môi trường (.env).');
+export function getConfiguredGeminiApiKeys(): string[] {
+  const candidates: string[] = [];
+  const primary = typeof env.geminiApiKey === 'string' ? env.geminiApiKey.trim() : '';
+  if (primary) {
+    candidates.push(primary);
   }
-
-  if (!cachedClient || cachedApiKey !== apiKey) {
-    cachedClient = new GoogleGenAI({ apiKey });
-    cachedApiKey = apiKey;
+  const extraKeys = (env as { geminiApiKeys?: unknown }).geminiApiKeys;
+  if (Array.isArray(extraKeys)) {
+    for (const key of extraKeys) {
+      const trimmed = typeof key === 'string' ? key.trim() : '';
+      if (trimmed) {
+        candidates.push(trimmed);
+      }
+    }
   }
+  return Array.from(new Set(candidates));
+}
 
-  return cachedClient;
+export function hasAnyGeminiApiKey(): boolean {
+  return getConfiguredGeminiApiKeys().length > 0;
+}
+
+function maskApiKey(apiKey: string): string {
+  if (apiKey.length <= 6) return '***';
+  return `***${apiKey.slice(-4)}`;
+}
+
+function getGeminiClientForKey(apiKey: string): GoogleGenAI {
+  const existing = geminiClientCache.get(apiKey);
+  if (existing) {
+    return existing;
+  }
+  const created = new GoogleGenAI({ apiKey });
+  geminiClientCache.set(apiKey, created);
+  return created;
 }
 
 /**
- * Xóa cache client (chủ yếu dùng cho kiểm thử khi thay đổi env).
+ * Trả về danh sách key khả dụng theo thứ tự ưu tiên Sticky + Cooldown.
+ * Nếu mọi key đều đang cooldown, trả về key có thời gian hết cooldown sớm nhất.
+ */
+export function getOrderedCandidateApiKeys(pinnedApiKey?: string): string[] {
+  const pinned = typeof pinnedApiKey === 'string' ? pinnedApiKey.trim() : '';
+  if (pinned) {
+    return [pinned];
+  }
+
+  const keys = getConfiguredGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error('GEMINI_API_KEY chưa được cấu hình trong biến môi trường (.env).');
+  }
+
+  const activeIdx = activeGeminiApiKey ? keys.indexOf(activeGeminiApiKey) : -1;
+  const startIdx = activeIdx >= 0 ? activeIdx : 0;
+  const circular = keys.map((_, offset) => keys[(startIdx + offset) % keys.length]);
+
+  const now = Date.now();
+  const available: string[] = [];
+  const cooling: Array<{ key: string; until: number }> = [];
+
+  for (const key of circular) {
+    const until = geminiKeyCooldownUntil.get(key) ?? 0;
+    if (until <= now) {
+      available.push(key);
+    } else {
+      cooling.push({ key, until });
+    }
+  }
+
+  if (available.length > 0) {
+    return available;
+  }
+
+  cooling.sort((a, b) => a.until - b.until);
+  return cooling.length > 0 ? [cooling[0].key] : [keys[0]];
+}
+
+export function markGeminiKeySuccess(apiKey: string): void {
+  activeGeminiApiKey = apiKey;
+  geminiKeyCooldownUntil.delete(apiKey);
+}
+
+export function markGeminiKeyFailure(apiKey: string, reason: 'quota' | 'auth'): void {
+  const cooldownMs = reason === 'auth' ? AUTH_ERROR_COOLDOWN_MS : QUOTA_COOLDOWN_MS;
+  const now = Date.now();
+  geminiKeyCooldownUntil.set(apiKey, now + cooldownMs);
+
+  const keys = getConfiguredGeminiApiKeys();
+  if (keys.length <= 1) return;
+
+  const currentIdx = keys.indexOf(apiKey);
+  const startIdx = currentIdx >= 0 ? currentIdx : 0;
+  let nextKey = '';
+  for (let offset = 1; offset < keys.length; offset += 1) {
+    const candidate = keys[(startIdx + offset) % keys.length];
+    if ((geminiKeyCooldownUntil.get(candidate) ?? 0) <= now) {
+      nextKey = candidate;
+      break;
+    }
+  }
+  if (!nextKey) {
+    nextKey = keys[(startIdx + 1) % keys.length];
+  }
+
+  activeGeminiApiKey = nextKey;
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+  if (!isTestEnv) {
+    const fromIdx = currentIdx >= 0 ? currentIdx + 1 : '?';
+    const toIdx = keys.indexOf(nextKey) + 1;
+    console.warn(
+      `[aiService] Gemini key #${fromIdx} (${maskApiKey(apiKey)}) gặp lỗi ${reason === 'auth' ? 'xác thực/quyền' : 'hết quota (429)'}, chuyển sang key #${toIdx} (${maskApiKey(nextKey)}).`
+    );
+  }
+}
+
+export function getGeminiClient(pinnedApiKey?: string): GoogleGenAI {
+  const candidateKeys = getOrderedCandidateApiKeys(pinnedApiKey);
+  return getGeminiClientForKey(candidateKeys[0]);
+}
+
+/**
+ * Xóa cache client và trạng thái cooldown key (chủ yếu dùng cho kiểm thử khi thay đổi env).
  */
 export function resetGeminiClientCache(): void {
-  cachedClient = null;
-  cachedApiKey = '';
+  geminiClientCache.clear();
+  geminiKeyCooldownUntil.clear();
+  activeGeminiApiKey = '';
 }
 
 function buildConfig(
@@ -332,9 +449,9 @@ function parseGeminiApiError(rawMessage: string): ParsedGeminiError | null {
   }
 }
 
-type ErrorRetryKind = 'not_found' | 'transient' | 'fatal';
+type ErrorRetryKind = 'not_found' | 'quota_failover' | 'auth_failover' | 'transient' | 'fatal';
 
-function classifyGeminiError(error: unknown): ErrorRetryKind {
+export function classifyGeminiError(error: unknown): ErrorRetryKind {
   const rawMessage = error instanceof Error ? error.message : String(error);
   const parsed = parseGeminiApiError(rawMessage);
   const code = parsed?.code;
@@ -345,25 +462,37 @@ function classifyGeminiError(error: unknown): ErrorRetryKind {
     return 'not_found';
   }
 
-  if (
-    code === 400 ||
-    code === 401 ||
-    code === 403 ||
-    status === 'INVALID_ARGUMENT' ||
-    status === 'PERMISSION_DENIED' ||
-    status === 'UNAUTHENTICATED'
-  ) {
+  if (code === 400 || status === 'INVALID_ARGUMENT') {
     return 'fatal';
   }
 
   if (
-    code === 503 ||
+    code === 401 ||
+    code === 403 ||
+    status === 'PERMISSION_DENIED' ||
+    status === 'UNAUTHENTICATED' ||
+    upper.includes('PERMISSION_DENIED') ||
+    upper.includes('UNAUTHENTICATED') ||
+    upper.includes('API_KEY_INVALID')
+  ) {
+    return 'auth_failover';
+  }
+
+  if (
     code === 429 ||
+    status === 'RESOURCE_EXHAUSTED' ||
+    upper.includes('429') ||
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('QUOTA')
+  ) {
+    return 'quota_failover';
+  }
+
+  if (
+    code === 503 ||
     code === 500 ||
     status === 'UNAVAILABLE' ||
-    status === 'RESOURCE_EXHAUSTED' ||
     upper.includes('503') ||
-    upper.includes('429') ||
     upper.includes('HIGH DEMAND') ||
     upper.includes('KHÔNG TRẢ VỀ')
   ) {
@@ -371,6 +500,11 @@ function classifyGeminiError(error: unknown): ErrorRetryKind {
   }
 
   return 'transient';
+}
+
+export function isGeminiKeyFailoverError(error: unknown): boolean {
+  const kind = classifyGeminiError(error);
+  return kind === 'quota_failover' || kind === 'auth_failover';
 }
 
 /**
@@ -427,7 +561,7 @@ async function executeGenerateContentWithFallback(params: {
   options?: AiGenerationOptions;
   expectJson: boolean;
 }): Promise<{ rawText: string; modelUsed: string }> {
-  const client = getGeminiClient();
+  const pinnedApiKey = params.options?.pinnedApiKey?.trim();
   const candidateModels = buildCandidateModels(params.options?.model, params.options?.fallbackModels);
   const maxRounds = Math.max(1, params.options?.maxRetriesPerModel ?? 2);
   const retryDelayMs = params.options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
@@ -445,30 +579,52 @@ async function executeGenerateContentWithFallback(params: {
     const nextRoundModels: string[] = [];
 
     for (const model of modelsToTry) {
-      try {
-        const response = await client.models.generateContent({
-          model,
-          contents: params.contents,
-          config: params.config
-        });
+      const candidateKeys = getOrderedCandidateApiKeys(pinnedApiKey);
+      let shouldRetryModelLater = false;
 
-        const rawText = response.text?.trim() || '';
-        if (rawText) {
-          return { rawText, modelUsed: model };
+      for (const apiKey of candidateKeys) {
+        const client = getGeminiClientForKey(apiKey);
+        try {
+          const response = await client.models.generateContent({
+            model,
+            contents: params.contents,
+            config: params.config
+          });
+
+          const rawText = response.text?.trim() || '';
+          if (rawText) {
+            markGeminiKeySuccess(apiKey);
+            return { rawText, modelUsed: model };
+          }
+
+          const diagnostic = buildEmptyResponseDiagnostic(response, params.expectJson);
+          lastError = new Error(diagnostic);
+          shouldRetryModelLater = true;
+          break;
+        } catch (error: unknown) {
+          lastError = error;
+          const kind = classifyGeminiError(error);
+          if (kind === 'fatal') {
+            throw new Error(formatGeminiErrorMessage(error));
+          }
+          if (kind === 'quota_failover' || kind === 'auth_failover') {
+            markGeminiKeyFailure(apiKey, kind === 'auth_failover' ? 'auth' : 'quota');
+            if (pinnedApiKey) {
+              throw error;
+            }
+            continue;
+          }
+          if (kind === 'transient') {
+            shouldRetryModelLater = true;
+            break;
+          }
+          // not_found: không retry model này nữa, chuyển sang model khác
+          break;
         }
+      }
 
-        const diagnostic = buildEmptyResponseDiagnostic(response, params.expectJson);
-        lastError = new Error(diagnostic);
+      if (shouldRetryModelLater) {
         nextRoundModels.push(model);
-      } catch (error: unknown) {
-        lastError = error;
-        const kind = classifyGeminiError(error);
-        if (kind === 'fatal') {
-          throw new Error(formatGeminiErrorMessage(error));
-        }
-        if (kind === 'transient') {
-          nextRoundModels.push(model);
-        }
       }
     }
 
@@ -516,28 +672,42 @@ export async function embedTexts(
     return { vectors: [], model };
   }
 
-  const client = getGeminiClient();
+  // Đảm bảo ném lỗi sớm nếu chưa có bất kỳ Gemini API key nào
+  getOrderedCandidateApiKeys();
   const vectors: number[][] = [];
 
   for (let start = 0; start < texts.length; start += batchSize) {
     const batch = texts.slice(start, start + batchSize);
-    let response: Awaited<ReturnType<typeof client.models.embedContent>> | null = null;
+    let response: Awaited<ReturnType<GoogleGenAI['models']['embedContent']>> | null = null;
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= maxAttempts && !response; attempt += 1) {
       if (attempt > 1 && retryDelayMs > 0) {
         await sleep(retryDelayMs * (attempt - 1));
       }
-      try {
-        response = await client.models.embedContent({
-          model,
-          contents: [...batch],
-          config: { taskType, outputDimensionality: dimension }
-        });
-      } catch (error: unknown) {
-        lastError = error;
-        if (classifyGeminiError(error) !== 'transient') {
-          throw new Error(formatGeminiErrorMessage(error));
+
+      const candidateKeys = getOrderedCandidateApiKeys();
+      for (const apiKey of candidateKeys) {
+        const client = getGeminiClientForKey(apiKey);
+        try {
+          response = await client.models.embedContent({
+            model,
+            contents: [...batch],
+            config: { taskType, outputDimensionality: dimension }
+          });
+          markGeminiKeySuccess(apiKey);
+          break;
+        } catch (error: unknown) {
+          lastError = error;
+          const kind = classifyGeminiError(error);
+          if (kind === 'quota_failover' || kind === 'auth_failover') {
+            markGeminiKeyFailure(apiKey, kind === 'auth_failover' ? 'auth' : 'quota');
+            continue;
+          }
+          if (kind !== 'transient') {
+            throw new Error(formatGeminiErrorMessage(error));
+          }
+          break;
         }
       }
     }
@@ -567,30 +737,87 @@ export async function embedTexts(
   return { vectors, model };
 }
 
+async function executeWithAdvisorNvidiaFallback<T>(params: {
+  prompt: string;
+  systemInstruction: string;
+  temperature: number;
+  responseFormat: 'text' | 'json_object';
+  options?: AiGenerationOptions;
+  transformNvidia: (rawText: string, modelUsed: string) => T;
+  runGeminiFallback: () => Promise<T>;
+}): Promise<T> {
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+  const startedAt = Date.now();
+
+  try {
+    const { rawText, modelUsed } = await generateCompletionWithNvidia({
+      systemInstruction: params.systemInstruction,
+      prompt: params.prompt,
+      temperature: params.temperature,
+      maxTokens: 1024,
+      responseFormat: params.responseFormat,
+      primaryModel: params.options?.model || env.nvidiaAdvisorModel || env.nvidiaQuizModel,
+      fallbackModels: params.options?.fallbackModels,
+      timeoutMs: env.nvidiaAdvisorTimeoutMs ?? 15000
+    });
+    const parsed = params.transformNvidia(rawText, modelUsed);
+    if (!isTestEnv) {
+      console.info(
+        `[aiService] Advisor thành công | provider=nvidia | format=${params.responseFormat} | model=${modelUsed} | ${Date.now() - startedAt}ms`
+      );
+    }
+    return parsed;
+  } catch (nvidiaError: unknown) {
+    if (!hasAnyGeminiApiKey()) {
+      throw nvidiaError;
+    }
+    console.warn(
+      `[aiService] NVIDIA NIM cho advisor (${params.responseFormat}) thất bại, fallback sang Gemini:`,
+      nvidiaError instanceof Error ? nvidiaError.message : String(nvidiaError)
+    );
+    return await params.runGeminiFallback();
+  }
+}
+
 export const aiService = {
   parseQuizAiResponse,
   embedTexts,
 
   /**
-   * Gọi Gemini sinh văn bản thuần từ prompt và cấu hình tùy chọn (tự retry & fallback model).
+   * Gọi AI sinh văn bản thuần (mặc định Gemini; phạm vi 'advisor' ưu tiên NVIDIA NIM + fallback Gemini).
    */
   async generateText(prompt: string, options?: AiGenerationOptions): Promise<string> {
     if (!prompt || !prompt.trim()) {
       throw new Error('Prompt gửi tới Gemini không được để trống.');
     }
 
-    const { rawText } = await executeGenerateContentWithFallback({
-      contents: prompt,
-      config: buildConfig(options),
-      options,
-      expectJson: false
-    });
+    const runGemini = async () => {
+      const { rawText } = await executeGenerateContentWithFallback({
+        contents: prompt,
+        config: buildConfig(options),
+        options,
+        expectJson: false
+      });
+      return rawText;
+    };
 
-    return rawText;
+    if (options?.providerScope === 'advisor' && shouldUseNvidiaForAdvisor()) {
+      return await executeWithAdvisorNvidiaFallback({
+        prompt,
+        systemInstruction: options.systemInstruction || '',
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0.3,
+        responseFormat: 'text',
+        options,
+        transformNvidia: (rawText) => rawText,
+        runGeminiFallback: runGemini
+      });
+    }
+
+    return await runGemini();
   },
 
   /**
-   * Gọi Gemini với Structured Outputs (JSON Schema) từ prompt văn bản hoặc multimodal parts.
+   * Gọi AI với Structured Outputs JSON (mặc định Gemini; phạm vi 'advisor' ưu tiên NVIDIA NIM + fallback Gemini).
    */
   async generateJson<T>(
     contents: PartListUnion,
@@ -603,19 +830,48 @@ export const aiService = {
       throw new Error('Nội dung gửi tới Gemini không được để trống.');
     }
 
-    const { rawText, modelUsed } = await executeGenerateContentWithFallback({
-      contents,
-      config: buildConfig(options, {
-        responseMimeType: 'application/json',
-        responseSchema
-      }),
-      options,
-      expectJson: true
-    });
+    const runGemini = async () => {
+      const { rawText, modelUsed } = await executeGenerateContentWithFallback({
+        contents,
+        config: buildConfig(options, {
+          responseMimeType: 'application/json',
+          responseSchema
+        }),
+        options,
+        expectJson: true
+      });
 
-    const cleaned = stripJsonMarkdownFence(rawText);
-    const data = JSON.parse(cleaned) as T;
-    return { rawText, data, modelUsed };
+      const cleaned = stripJsonMarkdownFence(rawText);
+      const data = JSON.parse(cleaned) as T;
+      return { rawText, data, modelUsed };
+    };
+
+    if (
+      options?.providerScope === 'advisor' &&
+      shouldUseNvidiaForAdvisor() &&
+      typeof contents === 'string'
+    ) {
+      return await executeWithAdvisorNvidiaFallback({
+        prompt: contents,
+        systemInstruction:
+          options.systemInstruction ||
+          'Luôn trả về đúng một JSON object hợp lệ khớp cấu trúc được yêu cầu.',
+        temperature: typeof options.temperature === 'number' ? options.temperature : 0,
+        responseFormat: 'json_object',
+        options,
+        transformNvidia: (rawText, modelUsed) => {
+          const cleaned = stripJsonMarkdownFence(rawText);
+          const data = JSON.parse(cleaned) as T;
+          if (typeof data !== 'object' || data === null) {
+            throw new Error('NVIDIA NIM trả về JSON không phải object hợp lệ.');
+          }
+          return { rawText, data, modelUsed };
+        },
+        runGeminiFallback: runGemini
+      });
+    }
+
+    return await runGemini();
   },
 
   /**
@@ -624,9 +880,10 @@ export const aiService = {
   async uploadMediaFile(
     filePath: string,
     mimeType: string,
-    displayName?: string
+    displayName?: string,
+    apiKey?: string
   ): Promise<GeminiFile> {
-    const client = getGeminiClient();
+    const client = getGeminiClient(apiKey);
     return await client.files.upload({
       file: filePath,
       config: {
@@ -645,9 +902,10 @@ export const aiService = {
       maxAttempts?: number;
       pollIntervalMs?: number;
       sleepImpl?: (ms: number) => Promise<void>;
+      apiKey?: string;
     }
   ): Promise<GeminiFile> {
-    const client = getGeminiClient();
+    const client = getGeminiClient(options?.apiKey);
     const maxAttempts = options?.maxAttempts ?? 30;
     const pollIntervalMs = options?.pollIntervalMs ?? 2000;
     const sleep = options?.sleepImpl ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -676,9 +934,9 @@ export const aiService = {
   /**
    * Xóa file tạm khỏi Gemini Files API sau khi xử lý xong.
    */
-  async deleteMediaFile(fileName: string): Promise<void> {
+  async deleteMediaFile(fileName: string, apiKey?: string): Promise<void> {
     if (!fileName) return;
-    const client = getGeminiClient();
+    const client = getGeminiClient(apiKey);
     await client.files.delete({ name: fileName });
   },
 
@@ -771,7 +1029,7 @@ export const aiService = {
         }
         return nvidiaRawText;
       } catch (nvidiaError: unknown) {
-        if (!env.geminiApiKey.trim()) {
+        if (!hasAnyGeminiApiKey()) {
           throw nvidiaError;
         }
         console.warn(

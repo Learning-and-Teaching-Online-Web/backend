@@ -16,7 +16,14 @@ import type {
   AdvisorSlotKey,
   AdvisorSlots
 } from '../types/advisor.types';
-import { buildEmbeddingCacheKey, collapseWhitespace, normalizeVietnamese } from '../utils/advisorText';
+import {
+  buildEmbeddingCacheKey,
+  collapseWhitespace,
+  courseMatchesRequestedSubject,
+  extractRequestedTutorName,
+  matchesNormalizedTokens,
+  normalizeVietnamese
+} from '../utils/advisorText';
 import { embedTexts } from './ai.service';
 import { ADVISOR_POLICY_IDS, type AdvisorPolicyId } from './advisorPolicy';
 
@@ -102,6 +109,8 @@ export interface RetrievalResult {
   degraded?: 'lexical_only';
   /** Danh mục thật (môn đang có khóa published) khi không tìm được ứng viên nào. */
   facets?: SubjectFacet[];
+  /** Tên gia sư người dùng hỏi đích danh nhưng không có gia sư nào khớp trong DB. */
+  unmatchedRequestedTutorName?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,7 +159,7 @@ type TutorRow = Prisma.TutorProfileGetPayload<{ select: typeof TUTOR_RETRIEVAL_S
 const SEARCH_TYPES_BY_INTENT: Partial<Record<AdvisorIntent['intent'], readonly AdvisorIndexEntityType[]>> = {
   search_course: ['course'],
   refine: ['course'],
-  find_tutor: ['tutor', 'course'],
+  find_tutor: ['tutor'],
   policy_faq: ['policy'],
   offline_guide: ['policy']
 };
@@ -404,8 +413,11 @@ function buildCourseWhere(slots: AdvisorSlots, ids: string[]): Prisma.CourseWher
   return where;
 }
 
-function buildTutorWhere(slots: AdvisorSlots, ids: string[]): Prisma.TutorProfileWhereInput {
-  const where: Prisma.TutorProfileWhereInput = { ...PUBLIC_TUTOR_WHERE, tutor_id: { in: ids } };
+function buildTutorWhere(slots: AdvisorSlots, ids?: string[]): Prisma.TutorProfileWhereInput {
+  const where: Prisma.TutorProfileWhereInput = { ...PUBLIC_TUTOR_WHERE };
+  if (Array.isArray(ids)) {
+    where.tutor_id = { in: ids };
+  }
   if (slots.grade_level) {
     where.grade_levels = { has: slots.grade_level };
   }
@@ -536,17 +548,21 @@ async function safeFacets(): Promise<SubjectFacet[]> {
   }
 }
 
-export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> {
-  const entityTypes = SEARCH_TYPES_BY_INTENT[intent.intent];
-  const missingSlots = [...intent.missing_slots];
+export async function retrieve(intent: AdvisorIntent, rawMessage?: string): Promise<RetrievalResult> {
+  const requestedTutorName = rawMessage ? extractRequestedTutorName(rawMessage) : null;
+  const effectiveIntent: AdvisorIntent = requestedTutorName
+    ? { ...intent, intent: 'find_tutor' }
+    : intent;
+  const entityTypes = SEARCH_TYPES_BY_INTENT[effectiveIntent.intent];
+  const missingSlots = [...effectiveIntent.missing_slots];
   const empty: RetrievalResult = { candidates: [], policies: [], confidence: 'LOW', missing_slots: missingSlots };
 
   if (!entityTypes) {
     return empty;
   }
   const searchesCatalog = entityTypes.includes('course') || entityTypes.includes('tutor');
-  const queries = buildSearchQueries(intent);
-  if (queries.length === 0) {
+  const queries = buildSearchQueries(effectiveIntent);
+  if (queries.length === 0 && !requestedTutorName) {
     return searchesCatalog ? { ...empty, facets: await safeFacets() } : empty;
   }
 
@@ -555,9 +571,10 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
 
   // 1. Tìm vector (có thể lỗi ➜ hạ cấp) và tìm theo ký tự song song.
   let degraded = false;
+  const searchQueries = queries.length > 0 ? queries : [requestedTutorName!];
   const vectorTask = (async (): Promise<SearchHit[][]> => {
     try {
-      const vectors = await embedQueries(queries);
+      const vectors = await embedQueries(searchQueries);
       return await Promise.all(vectors.map((vector) => advisorSearchRepository.vectorSearch(vector, filters, vectorTopK)));
     } catch (error) {
       degraded = true;
@@ -566,7 +583,7 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
     }
   })();
   const lexicalTask = Promise.all(
-    queries.map((query) => advisorSearchRepository.lexicalSearch(query, filters, lexicalTopK, lexicalMinScore))
+    searchQueries.map((query) => advisorSearchRepository.lexicalSearch(query, filters, lexicalTopK, lexicalMinScore))
   ).catch((error: unknown): SearchHit[][] => {
     console.error('[advisorRetriever] lexical search failed:', error);
     return [];
@@ -591,17 +608,64 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
   const [courseRows, tutorRows] = await Promise.all([
     courseEntities.length > 0
       ? prisma.course.findMany({
-          where: buildCourseWhere(intent.slots, courseEntities.map((entity) => entity.entity_key)),
+          where: buildCourseWhere(effectiveIntent.slots, courseEntities.map((entity) => entity.entity_key)),
           select: COURSE_RETRIEVAL_SELECT
         })
       : Promise.resolve([] as CourseRow[]),
-    tutorEntities.length > 0
+    requestedTutorName
       ? prisma.tutorProfile.findMany({
-          where: buildTutorWhere(intent.slots, tutorEntities.map((entity) => entity.entity_key)),
+          where: buildTutorWhere(effectiveIntent.slots),
           select: TUTOR_RETRIEVAL_SELECT
         })
-      : Promise.resolve([] as TutorRow[])
+      : tutorEntities.length > 0
+        ? prisma.tutorProfile.findMany({
+            where: buildTutorWhere(effectiveIntent.slots, tutorEntities.map((entity) => entity.entity_key)),
+            select: TUTOR_RETRIEVAL_SELECT
+          })
+        : Promise.resolve([] as TutorRow[])
   ]);
+
+  if (requestedTutorName) {
+    const matchedTutors = tutorRows
+      .map(toTutorData)
+      .filter((tutor) => matchesNormalizedTokens(tutor.full_name, requestedTutorName));
+
+    if (matchedTutors.length === 0) {
+      return {
+        candidates: [],
+        policies: [],
+        confidence: 'LOW',
+        missing_slots: missingSlots,
+        ...(degraded ? { degraded: 'lexical_only' as const } : {}),
+        facets: await safeFacets(),
+        unmatchedRequestedTutorName: requestedTutorName
+      };
+    }
+
+    const nameCandidates: RankedCandidate[] = matchedTutors.slice(0, advisorConfig.maxCandidates).map((tutor) => {
+      const business = computeBusinessScore({
+        gradeMatch: Boolean(effectiveIntent.slots.grade_level),
+        withinBudget: false,
+        rating: tutor.rating,
+        hasSeats: true
+      });
+      return {
+        kind: 'tutor',
+        tutor,
+        score: 0.9 + business.score * 0.1,
+        similarity: 0.9,
+        lexical_score: 1,
+        reasons: ['khớp tên gia sư', ...business.reasons]
+      };
+    });
+
+    return {
+      candidates: nameCandidates,
+      policies: [],
+      confidence: 'HIGH',
+      missing_slots: missingSlots
+    };
+  }
 
   const courseById = new Map(courseRows.map((row) => [row.course_id, toCourseData(row)]));
   const tutorById = new Map(tutorRows.map((row) => [row.tutor_id, toTutorData(row)]));
@@ -614,8 +678,8 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
     .map((entity) => entity.rrf);
   const maxRrf = Math.max(...survivingRrf, 0);
 
-  const grade = gradeNumber(intent.slots.grade_level);
-  const maxPrice = intent.slots.max_price;
+  const grade = gradeNumber(effectiveIntent.slots.grade_level);
+  const maxPrice = effectiveIntent.slots.max_price;
   const { relevanceWeight, businessWeight } = advisorConfig;
   const candidates: RankedCandidate[] = [];
 
@@ -643,7 +707,7 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
       const tutor = tutorById.get(entity.entity_key);
       if (!tutor) continue;
       const business = computeBusinessScore({
-        gradeMatch: Boolean(intent.slots.grade_level),
+        gradeMatch: Boolean(effectiveIntent.slots.grade_level),
         withinBudget: false,
         rating: tutor.rating,
         hasSeats: true
@@ -660,7 +724,29 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const top = dropWeakCandidates(candidates).slice(0, advisorConfig.maxCandidates);
+  let filtered = dropWeakCandidates(candidates);
+
+  // Lọc độ liên quan môn học nếu người dùng nêu rõ môn (loại thẻ lạc môn).
+  const requestedSubject = effectiveIntent.slots.subject?.trim();
+  if (requestedSubject) {
+    const subjectMatched = filtered.filter(
+      (item) =>
+        item.kind !== 'course' ||
+        courseMatchesRequestedSubject(item.course.title, item.course.subject, requestedSubject)
+    );
+    if (subjectMatched.length > 0) {
+      filtered = subjectMatched;
+    } else {
+      filtered = filtered.filter(
+        (item) =>
+          item.kind !== 'course' ||
+          item.similarity >= advisorConfig.confidence.highSimilarity ||
+          item.lexical_score >= advisorConfig.confidence.lexicalMedium
+      );
+    }
+  }
+
+  const top = filtered.slice(0, advisorConfig.maxCandidates);
 
   // 6. Mức tự tin: theo chunk khớp tốt nhất của các ứng viên còn lại, hoặc chính sách khớp nhất.
   const catalogResult = searchesCatalog;
@@ -677,7 +763,7 @@ export async function retrieve(intent: AdvisorIntent): Promise<RetrievalResult> 
     candidateCount: catalogResult ? top.length : policies.length,
     missingSlotCount: missingSlots.length,
     degraded,
-    vagueRequest: catalogResult && !hasSpecificNeed(intent.slots)
+    vagueRequest: catalogResult && !hasSpecificNeed(effectiveIntent.slots)
   });
 
   const result: RetrievalResult = { candidates: top, policies, confidence, missing_slots: missingSlots };
