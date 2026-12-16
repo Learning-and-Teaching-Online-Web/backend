@@ -10,6 +10,13 @@ import {
   getPolicySettings,
 } from '../services/systemConfig.service';
 import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
+import {
+  classifyExistingTutorApplication,
+  pickEffectiveTutorEscrowPayment,
+  pickLatestTutorApplication,
+  type EscrowPaymentSnapshot,
+  type TutorApplicationSnapshot,
+} from '../utils/offlineClassReapply.util';
 
 export function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
@@ -377,7 +384,7 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
 
     const updated = await (prisma as any).classRequest.update({
       where: { request_id: classRequestId },
-      data: { status: 'OPEN', selected_tutor_code: null },
+      data: { status: 'OPEN', selected_tutor_code: null, payment_deadline: null },
     });
 
     return { updated, message: 'Đã xử lý hủy/trễ hạn phía Gia sư. Lớp quay lại trạng thái OPEN và đã hoàn 100% tiền học phí về ví Học viên.', faultParty };
@@ -731,17 +738,65 @@ export const classRequestController = {
       }
 
       const finalPhone = applicant_phone || tutorProfile?.phone || user.email || 'Chưa cập nhật SĐT';
+      const normalizedNotes = notes ? String(notes).trim() : null;
 
-      const application = await (prisma as any).classApplication.create({
-        data: {
-          class_request_id: classRequest.request_id,
-          tutor_id: tutorProfile?.tutor_id || null,
-          applicant_phone: finalPhone,
-          available_from: parsedDate,
-          notes: notes ? String(notes).trim() : null,
-          status: 'PENDING',
-        },
-      });
+      let application: any;
+      if (tutorProfile?.tutor_id) {
+        const existingApps: TutorApplicationSnapshot[] = await (prisma as any).classApplication.findMany({
+          where: {
+            class_request_id: classRequest.request_id,
+            tutor_id: tutorProfile.tutor_id,
+          },
+          select: {
+            application_id: true,
+            status: true,
+            created_at: true,
+            updated_at: true,
+          },
+        });
+
+        const decision = classifyExistingTutorApplication(existingApps);
+        if (decision.action === 'block_active') {
+          return res.status(400).json({
+            message: 'Bạn đã đăng ký ứng tuyển lớp học này và đơn đang chờ xét duyệt.',
+          });
+        }
+
+        if (decision.action === 'reactivate') {
+          application = await (prisma as any).classApplication.update({
+            where: { application_id: decision.application.application_id },
+            data: {
+              applicant_phone: finalPhone,
+              available_from: parsedDate,
+              notes: normalizedNotes,
+              status: 'PENDING',
+              updated_at: new Date(),
+            },
+          });
+        } else {
+          application = await (prisma as any).classApplication.create({
+            data: {
+              class_request_id: classRequest.request_id,
+              tutor_id: tutorProfile.tutor_id,
+              applicant_phone: finalPhone,
+              available_from: parsedDate,
+              notes: normalizedNotes,
+              status: 'PENDING',
+            },
+          });
+        }
+      } else {
+        application = await (prisma as any).classApplication.create({
+          data: {
+            class_request_id: classRequest.request_id,
+            tutor_id: null,
+            applicant_phone: finalPhone,
+            available_from: parsedDate,
+            notes: normalizedNotes,
+            status: 'PENDING',
+          },
+        });
+      }
 
       return res.status(201).json({
         message: 'Đăng ký ứng tuyển thành công! Trung tâm sẽ xem xét và giao lớp.',
@@ -1143,6 +1198,7 @@ export const classRequestController = {
           data: {
             status: 'OPEN',
             selected_tutor_code: null,
+            payment_deadline: null,
           },
         });
 
@@ -1180,6 +1236,7 @@ export const classRequestController = {
 
       let existingApp = await (prisma as any).classApplication.findFirst({
         where: { class_request_id: classRequest.request_id, tutor_id: tutorProfile.tutor_id },
+        orderBy: { updated_at: 'desc' },
       });
 
       if (!existingApp) {
@@ -1196,7 +1253,7 @@ export const classRequestController = {
       } else {
         await (prisma as any).classApplication.update({
           where: { application_id: existingApp.application_id },
-          data: { status: 'APPROVED' },
+          data: { status: 'APPROVED', updated_at: new Date() },
         });
       }
 
@@ -1289,6 +1346,7 @@ export const classRequestController = {
             class_request_id: existingClass.request_id,
             tutor_id: selectedTutorProfile.tutor_id,
           },
+          orderBy: { updated_at: 'desc' },
         });
         if (existingApp) {
           targetApplicationId = existingApp.application_id;
@@ -1337,14 +1395,34 @@ export const classRequestController = {
           },
           data: { status: 'EXPIRED' },
         }),
+        // Expire any stale approved application on this class request before approving the selected tutor
+        (prisma as any).classApplication.updateMany({
+          where: {
+            class_request_id: existingClass.request_id,
+            status: { in: ['APPROVED', 'APPROVED_WAITING_FEE'] },
+            ...(targetApplicationId ? { application_id: { not: targetApplicationId } } : {}),
+          },
+          data: { status: 'EXPIRED', updated_at: new Date() },
+        }),
         ...(targetApplicationId
           ? [
               (prisma as any).classApplication.update({
                 where: { application_id: targetApplicationId },
-                data: { status: 'APPROVED' },
+                data: { status: 'APPROVED', updated_at: new Date() },
               }),
             ]
-          : []),
+          : [
+              (prisma as any).classApplication.create({
+                data: {
+                  class_request_id: existingClass.request_id,
+                  tutor_id: selectedTutorProfile.tutor_id,
+                  applicant_phone: selectedTutorProfile.phone || 'Admin giao trực tiếp',
+                  available_from: new Date(),
+                  notes: 'Admin giao lớp trực tiếp',
+                  status: 'APPROVED',
+                },
+              }),
+            ]),
         (prisma as any).offlineClassPayment.create({
           data: {
             class_request_id: existingClass.request_id,
@@ -1401,10 +1479,23 @@ export const classRequestController = {
       let paymentRecord = await (prisma as any).offlineClassPayment.findFirst({
         where: {
           class_request_id: classRequest.request_id,
+          payer_user_id: user.user_id,
           type: 'TUTOR_PLACEMENT_FEE',
           status: 'PENDING',
         },
+        orderBy: { created_at: 'desc' },
       });
+
+      if (!paymentRecord) {
+        paymentRecord = await (prisma as any).offlineClassPayment.findFirst({
+          where: {
+            class_request_id: classRequest.request_id,
+            type: 'TUTOR_PLACEMENT_FEE',
+            status: 'PENDING',
+          },
+          orderBy: { created_at: 'desc' },
+        });
+      }
 
       if (!paymentRecord) {
         const policy = await getPolicySettings();
@@ -2069,10 +2160,13 @@ export const classRequestController = {
           orderBy: { created_at: 'desc' },
           include: {
             subject: { select: { name: true } },
-            payments: true,
+            payments: {
+              orderBy: { created_at: 'desc' },
+            },
             applications: {
               where: { tutor_id: tutorProfile.tutor_id },
-              select: { application_id: true, status: true, created_at: true },
+              orderBy: { updated_at: 'desc' },
+              select: { application_id: true, status: true, created_at: true, updated_at: true },
             },
             _count: { select: { applications: true } },
           },
@@ -2102,17 +2196,16 @@ export const classRequestController = {
 
       const policy = await getPolicySettings();
       const formattedRequests = requests.map((cls: any) => {
-        const myApp = cls.applications && cls.applications.length > 0 ? cls.applications[0] : null;
+        const myApp = pickLatestTutorApplication<TutorApplicationSnapshot>(cls.applications);
         const selCode = cls.selected_tutor_code ? String(cls.selected_tutor_code).trim().toLowerCase() : '';
         const isDirectedToMe = selCode !== '' && (
           (tutorCode && selCode.includes(tutorCode.toLowerCase())) ||
           (tutorPhone && selCode.includes(tutorPhone.toLowerCase()))
         );
 
-        const payments = cls.payments || [];
-        const isAssigned = cls.status === 'WAITING_PAYMENT' && (myApp?.status === 'APPROVED' || isDirectedToMe);
-        const myTutorPayment = payments.find((p: any) => p.type === 'TUTOR_PLACEMENT_FEE' && p.payer_user_id === user.user_id)
-          || (isAssigned ? payments.find((p: any) => p.type === 'TUTOR_PLACEMENT_FEE') : null);
+        const payments: EscrowPaymentSnapshot[] = cls.payments || [];
+        const isAssigned = cls.status === 'WAITING_PAYMENT' && (myApp?.status === 'APPROVED' || Boolean(isDirectedToMe));
+        const myTutorPayment = pickEffectiveTutorEscrowPayment(payments, user.user_id, isAssigned);
 
         const tutorPaymentStatus = myTutorPayment?.status || 'PENDING';
         const tutorSpecificPayments = payments.filter((p: any) =>
