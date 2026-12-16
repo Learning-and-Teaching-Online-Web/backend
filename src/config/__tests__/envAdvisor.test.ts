@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('dotenv', () => ({
+  default: { config: vi.fn() },
+  config: vi.fn(),
+}));
+
 describe('env.advisorEmbedDim', () => {
   const originalValue = process.env.ADVISOR_EMBED_DIM;
 

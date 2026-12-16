@@ -46,14 +46,22 @@ export async function repairOrphanedEscrowRefunds() {
         continue;
       }
 
-      const existingRefundTx = await (prisma as any).transaction.findFirst({
-        where: {
-          user_id: studentUserId,
-          amount: refundAmt,
-          payment_method: 'wallet',
-          description: { contains: 'Hoàn tiền 100% học phí' }
-        }
-      });
+      const classCodeTag = `MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)}`;
+      const existingRefundTx =
+        payment.status === 'PAID'
+          ? null
+          : await (prisma as any).transaction.findFirst({
+              where: {
+                user_id: studentUserId,
+                amount: refundAmt,
+                payment_method: 'wallet',
+                AND: [
+                  { description: { contains: 'Hoàn tiền 100% học phí' } },
+                  { description: { contains: classCodeTag } },
+                ],
+                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
+              },
+            });
 
       if (!existingRefundTx) {
         console.log(`[repairOrphanedEscrowRefunds] Repairing missing refund of ${refundAmt} VND for student ${studentUserId} (Payment: ${payment.payment_id})`);
@@ -133,14 +141,22 @@ export async function repairOrphanedEscrowRefunds() {
         continue;
       }
 
-      const existingRefundTx = await (prisma as any).transaction.findFirst({
-        where: {
-          user_id: tutorUserId,
-          amount: refundAmt,
-          payment_method: 'wallet',
-          description: { contains: 'Hoàn tiền 100% phí nhận lớp' }
-        }
-      });
+      const tutorClassCodeTag = `MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)}`;
+      const existingRefundTx =
+        payment.status === 'PAID'
+          ? null
+          : await (prisma as any).transaction.findFirst({
+              where: {
+                user_id: tutorUserId,
+                amount: refundAmt,
+                payment_method: 'wallet',
+                AND: [
+                  { description: { contains: 'Hoàn tiền 100% phí nhận lớp' } },
+                  { description: { contains: tutorClassCodeTag } },
+                ],
+                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
+              },
+            });
 
       if (!existingRefundTx) {
         console.log(`[repairOrphanedEscrowRefunds] Repairing missing refund of ${refundAmt} VND for tutor ${tutorUserId} (Payment: ${payment.payment_id})`);
