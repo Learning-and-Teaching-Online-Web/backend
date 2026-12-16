@@ -36,6 +36,16 @@ export type ReapplyDecision<T extends TutorApplicationSnapshot> =
   | { action: 'reactivate'; application: T }
   | { action: 'create_new'; application: null };
 
+export interface EscrowPaymentEligibilityInput {
+  classStatus: string;
+  paymentDeadline?: Date | string | null;
+  nowMs?: number;
+}
+
+export type EscrowPaymentEligibilityResult =
+  | { ok: true }
+  | { ok: false; reason: 'invalid_status' | 'deadline_expired'; message: string };
+
 const ACTIVE_APPLICATION_STATUS_SET: ReadonlySet<string> = new Set<ClassApplicationStatusValue>([
   'PENDING',
   'APPROVED',
@@ -157,4 +167,50 @@ export function pickEffectiveTutorEscrowPayment<T extends EscrowPaymentSnapshot>
 
   return sorted[0] ?? null;
 }
+
+/**
+ * Kiểm tra lớp còn hợp lệ để nộp tiền giữ chỗ (Escrow) hay không:
+ * - Lớp bắt buộc phải đang ở trạng thái WAITING_PAYMENT.
+ * - Nếu có payment_deadline và đã quá giờ hiện tại -> chặn thanh toán ngay (tránh trừ tiền trên lớp đã hết hạn).
+ */
+export function validateEscrowPaymentEligibility(
+  input: EscrowPaymentEligibilityInput,
+): EscrowPaymentEligibilityResult {
+  if (input.classStatus !== 'WAITING_PAYMENT') {
+    if (input.classStatus === 'EXPIRED') {
+      return {
+        ok: false,
+        reason: 'invalid_status',
+        message: 'Lớp học đã hết thời hạn nộp phí giữ chỗ (EXPIRED), không thể thực hiện thanh toán.',
+      };
+    }
+    if (input.classStatus === 'CANCELLED') {
+      return {
+        ok: false,
+        reason: 'invalid_status',
+        message: 'Lớp học đã bị hủy (CANCELLED), không thể thực hiện thanh toán.',
+      };
+    }
+    return {
+      ok: false,
+      reason: 'invalid_status',
+      message: `Lớp học hiện ở trạng thái ${input.classStatus}, không còn trong giai đoạn chờ nộp phí giữ chỗ.`,
+    };
+  }
+
+  if (input.paymentDeadline) {
+    const deadlineMs = toTimestampMs(input.paymentDeadline);
+    const currentMs = input.nowMs ?? Date.now();
+    if (deadlineMs > 0 && deadlineMs <= currentMs) {
+      return {
+        ok: false,
+        reason: 'deadline_expired',
+        message: 'Đã hết thời hạn nộp phí giữ chỗ (Escrow), phiên thanh toán đã tự động đóng.',
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 

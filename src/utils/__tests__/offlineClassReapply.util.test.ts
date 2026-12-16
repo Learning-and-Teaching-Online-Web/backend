@@ -5,6 +5,7 @@ import {
   isReapplicableClassApplicationStatus,
   pickEffectiveTutorEscrowPayment,
   pickLatestTutorApplication,
+  validateEscrowPaymentEligibility,
   type EscrowPaymentSnapshot,
   type TutorApplicationSnapshot,
 } from '../offlineClassReapply.util';
@@ -168,6 +169,47 @@ describe('offlineClassReapply.util', () => {
       ];
 
       expect(pickEffectiveTutorEscrowPayment(payments, 'user-gs7536', false)).toBeNull();
+    });
+  });
+
+  describe('validateEscrowPaymentEligibility', () => {
+    it('allows payment when class is WAITING_PAYMENT and deadline is in the future', () => {
+      const result = validateEscrowPaymentEligibility({
+        classStatus: 'WAITING_PAYMENT',
+        paymentDeadline: '2026-12-16T12:00:00.000Z',
+        nowMs: new Date('2026-12-16T11:59:00.000Z').getTime(),
+      });
+      expect(result).toEqual({ ok: true });
+    });
+
+    it('blocks payment immediately when class is already EXPIRED or CANCELLED', () => {
+      const expired = validateEscrowPaymentEligibility({
+        classStatus: 'EXPIRED',
+        paymentDeadline: '2026-12-16T11:00:00.000Z',
+        nowMs: new Date('2026-12-16T11:05:00.000Z').getTime(),
+      });
+      expect(expired.ok).toBe(false);
+      if (!expired.ok) {
+        expect(expired.reason).toBe('invalid_status');
+      }
+
+      const open = validateEscrowPaymentEligibility({
+        classStatus: 'OPEN',
+      });
+      expect(open.ok).toBe(false);
+    });
+
+    it('blocks payment with deadline_expired when class is still WAITING_PAYMENT but deadline passed', () => {
+      const overdue = validateEscrowPaymentEligibility({
+        classStatus: 'WAITING_PAYMENT',
+        paymentDeadline: '2026-12-16T11:00:00.000Z',
+        nowMs: new Date('2026-12-16T11:00:01.000Z').getTime(),
+      });
+      expect(overdue).toEqual({
+        ok: false,
+        reason: 'deadline_expired',
+        message: 'Đã hết thời hạn nộp phí giữ chỗ (Escrow), phiên thanh toán đã tự động đóng.',
+      });
     });
   });
 });

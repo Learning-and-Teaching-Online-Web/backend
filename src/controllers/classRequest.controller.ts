@@ -14,6 +14,7 @@ import {
   classifyExistingTutorApplication,
   pickEffectiveTutorEscrowPayment,
   pickLatestTutorApplication,
+  validateEscrowPaymentEligibility,
   type EscrowPaymentSnapshot,
   type TutorApplicationSnapshot,
 } from '../utils/offlineClassReapply.util';
@@ -1469,11 +1470,52 @@ export const classRequestController = {
         where: isUuid
           ? { OR: [{ request_id: id }, { class_code: id }] }
           : { class_code: id },
-        include: { subject: { select: { name: true } } },
+        include: {
+          subject: { select: { name: true } },
+          applications: {
+            where: { status: { in: ['APPROVED', 'APPROVED_WAITING_FEE'] } },
+            select: { tutor_id: true },
+          },
+        },
       });
 
       if (!classRequest) {
         return res.status(404).json({ message: 'Không tìm thấy thông tin lớp học.' });
+      }
+
+      const commissionEligibility = validateEscrowPaymentEligibility({
+        classStatus: classRequest.status,
+        paymentDeadline: classRequest.payment_deadline,
+      });
+      if (!commissionEligibility.ok) {
+        if (commissionEligibility.reason === 'deadline_expired') {
+          await resolveEscrowExpiration(classRequest.request_id).catch((err) =>
+            console.error('[payCommission] resolveEscrowExpiration failed:', err),
+          );
+        }
+        return res.status(400).json({
+          error: commissionEligibility.reason,
+          message: commissionEligibility.message,
+        });
+      }
+
+      const tutorProfile = await (prisma as any).tutorProfile.findUnique({
+        where: { user_id: user.user_id },
+        select: { tutor_id: true, tutor_code: true },
+      });
+
+      const alreadyPaidTutorFee = await (prisma as any).offlineClassPayment.findFirst({
+        where: {
+          class_request_id: classRequest.request_id,
+          payer_user_id: user.user_id,
+          type: 'TUTOR_PLACEMENT_FEE',
+          status: 'PAID',
+        },
+      });
+      if (alreadyPaidTutorFee) {
+        return res.status(400).json({
+          message: 'Bạn đã hoàn tất đóng phí nhận lớp cho lớp học này rồi.',
+        });
       }
 
       let paymentRecord = await (prisma as any).offlineClassPayment.findFirst({
@@ -1485,6 +1527,23 @@ export const classRequestController = {
         },
         orderBy: { created_at: 'desc' },
       });
+
+      const isApprovedForClass = Boolean(
+        paymentRecord ||
+          (tutorProfile?.tutor_id &&
+            (classRequest.applications || []).some((a: any) => a.tutor_id === tutorProfile.tutor_id)) ||
+          (tutorProfile?.tutor_code &&
+            classRequest.selected_tutor_code &&
+            String(classRequest.selected_tutor_code)
+              .toLowerCase()
+              .includes(String(tutorProfile.tutor_code).toLowerCase())),
+      );
+
+      if (!isApprovedForClass) {
+        return res.status(403).json({
+          message: 'Bạn không phải Gia sư được Admin duyệt giao cho lớp học này.',
+        });
+      }
 
       if (!paymentRecord) {
         paymentRecord = await (prisma as any).offlineClassPayment.findFirst({
@@ -1661,12 +1720,42 @@ export const classRequestController = {
         return res.status(404).json({ message: 'Không tìm thấy thông tin lớp học.' });
       }
 
+      const tuitionEligibility = validateEscrowPaymentEligibility({
+        classStatus: classRequest.status,
+        paymentDeadline: classRequest.payment_deadline,
+      });
+      if (!tuitionEligibility.ok) {
+        if (tuitionEligibility.reason === 'deadline_expired') {
+          await resolveEscrowExpiration(classRequest.request_id).catch((err) =>
+            console.error('[payStudentTuition] resolveEscrowExpiration failed:', err),
+          );
+        }
+        return res.status(400).json({
+          error: tuitionEligibility.reason,
+          message: tuitionEligibility.message,
+        });
+      }
+
+      const alreadyPaidTuition = await (prisma as any).offlineClassPayment.findFirst({
+        where: {
+          class_request_id: classRequest.request_id,
+          type: 'STUDENT_TUITION',
+          status: 'PAID',
+        },
+      });
+      if (alreadyPaidTuition) {
+        return res.status(400).json({
+          message: 'Bạn đã hoàn tất nộp học phí tháng đầu giữ chỗ cho lớp học này rồi.',
+        });
+      }
+
       let paymentRecord = await (prisma as any).offlineClassPayment.findFirst({
         where: {
           class_request_id: classRequest.request_id,
           type: 'STUDENT_TUITION',
           status: 'PENDING',
         },
+        orderBy: { created_at: 'desc' },
       });
 
       if (!paymentRecord) {
