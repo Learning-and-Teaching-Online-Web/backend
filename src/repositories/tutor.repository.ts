@@ -358,13 +358,19 @@ export const tutorRepository = {
       ...walletTransactions.map((tx: any) => {
         const desc = tx.description || '';
         const lowerDesc = desc.toLowerCase();
-        const isExpense = lowerDesc.includes('phí nhận lớp') || lowerDesc.includes('thu hồi');
+        const isClawback = lowerDesc.startsWith('thu hồi');
+        const isRefund = !isClawback && (tx.status === 'refunded' || lowerDesc.startsWith('hoàn'));
+        const isExpense = isClawback || (!isRefund && lowerDesc.includes('phí nhận lớp'));
         return {
           transaction_id: tx.transaction_id,
           type: (isExpense ? 'expense' : 'earning') as any,
           amount: Number(tx.amount),
+          payment_method: tx.payment_method || 'wallet',
+          zalopay_order_id: tx.zalopay_order_id || null,
+          zalopay_trans_id: tx.zalopay_trans_id || null,
           status: (tx.status === 'success' || tx.status === 'refunded') ? (tx.status as any) : tx.status === 'pending' ? ('pending' as const) : ('failed' as const),
           description: tx.description || 'Học phí nhận từ học sinh',
+          paid_at: tx.paid_at || null,
           created_at: tx.created_at
         };
       }),
@@ -372,8 +378,12 @@ export const tutorRepository = {
         transaction_id: po.payout_id,
         type: 'withdrawal' as const,
         amount: Number(po.amount),
+        payment_method: 'wallet',
+        zalopay_order_id: null,
+        zalopay_trans_id: null,
         status: po.status === 'completed' ? ('success' as const) : po.status === 'pending' ? ('pending' as const) : ('failed' as const),
         description: `Rút tiền về ${po.bank_name || 'Ngân hàng'} (${po.bank_account || ''})`,
+        paid_at: po.processed_at || null,
         created_at: po.created_at
       }))
     ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());

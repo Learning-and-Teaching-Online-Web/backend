@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { env } from '../config/env';
 import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
 import { tutorService } from '../services/tutor.service';
@@ -204,6 +205,14 @@ export const tutorController = {
   // Nạp tiền thủ công vào ví (Mock deposit — dùng cho dev/demo)
   async depositToWallet(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      if (!env.enableMockDeposit) {
+        res.status(403).json({
+          success: false,
+          error: 'Tính năng nạp tiền giả lập (Mock) đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
+        });
+        return;
+      }
+
       const userId = req.user?.id;
       if (!userId) {
         res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });

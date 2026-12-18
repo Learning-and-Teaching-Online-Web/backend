@@ -250,8 +250,12 @@ export const bookingService = {
         transaction_id: tx.transaction_id,
         type: isExpense ? 'expense' : 'deposit',
         amount: Number(tx.amount),
+        payment_method: tx.payment_method || 'wallet',
+        zalopay_order_id: tx.zalopay_order_id || null,
+        zalopay_trans_id: tx.zalopay_trans_id || null,
         status: (tx.status === 'success' || tx.status === 'refunded') ? tx.status : tx.status === 'pending' ? 'pending' : 'failed',
         description: tx.description || 'Nạp tiền vào tài khoản',
+        paid_at: tx.paid_at || null,
         created_at: tx.created_at
       };
     });
