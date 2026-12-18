@@ -5,11 +5,13 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:test": "cross-env DOTENV_CONFIG_PATH=.env.test tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "export:excel": "tsx scripts/export-db-to-excel.ts"
+    "export:excel": "tsx scripts/export-db-to-excel.ts",
+    "prisma:test": "cross-env DOTENV_CONFIG_PATH=.env.test prisma"
   },
   "keywords": [],
   "author": "",
@@ -43,6 +45,7 @@
     "@types/passport-google-oauth20": "^2.0.17",
     "@types/pg": "^8.20.0",
     "@types/swagger-ui-express": "^4.1.8",
+    "cross-env": "^10.1.0",
     "docx": "^9.7.1",
     "exceljs": "^4.4.0",
     "prisma": "^7.8.0",
