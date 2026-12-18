@@ -280,8 +280,8 @@ export const bookingService = {
       data: {
         user_id: userId,
         amount: amount,
-        payment_method: 'mock',
-        description: 'Nạp tiền giả lập vào ví học viên',
+        payment_method: 'wallet',
+        description: 'Nạp tiền vào ví học viên',
         status: 'success',
         paid_at: new Date()
       }

@@ -208,7 +208,7 @@ export const tutorController = {
       if (!env.enableMockDeposit) {
         res.status(403).json({
           success: false,
-          error: 'Tính năng nạp tiền giả lập (Mock) đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
+          error: 'Tính năng nạp trực tiếp đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
         });
         return;
       }
@@ -244,8 +244,8 @@ export const tutorController = {
         data: {
           user_id: userId,
           amount: numericAmount,
-          payment_method: 'mock',
-          description: `Nạp tiền thủ công vào ví`,
+          payment_method: 'wallet',
+          description: `Nạp tiền vào ví gia sư`,
           status: 'success',
           paid_at: new Date(),
         },

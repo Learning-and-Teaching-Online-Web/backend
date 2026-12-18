@@ -68,7 +68,7 @@ export const bookingController = {
       if (!env.enableMockDeposit) {
         res.status(403).json({
           success: false,
-          error: 'Tính năng nạp tiền giả lập (Mock) đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
+          error: 'Tính năng nạp trực tiếp đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
         });
         return;
       }

@@ -1,7 +1,23 @@
 import { prisma } from '../config/prisma';
-import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus } from '@prisma/client';
+import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus, PaymentMethod, TransactionStatus } from '@prisma/client';
 import { sanitizeCourseLessonsForListing } from './course.repository';
 import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
+import { getPolicySettings } from '../services/systemConfig.service';
+import {
+  aggregateFinancialAnalytics,
+  getVietnamYearMonth,
+  isPaidBooking,
+  type BookingStatRecord,
+  type OfflinePaymentStatRecord,
+  type TransactionGatewayRecord,
+  type TutorFinanceInput,
+} from '../utils/adminStats.util';
+import type {
+  AdminDashboardStatsResponse,
+  AdminStatsQuery,
+  PendingActionsSummary,
+  WalletLiabilitySummary,
+} from '../types/adminStats.types';
 
 function formatUserWithProfile(user: any) {
   if (!user) return user;
@@ -22,75 +38,279 @@ function formatUserWithProfile(user: any) {
 }
 
 export const adminRepository = {
-  // 1. Dashboard Stats
-  async getDashboardStats() {
-    const totalStudents = await prisma.studentProfile.count();
-    const totalTutors = await prisma.tutorProfile.count();
-    const totalCourses = await prisma.course.count({
-      where: { NOT: { status: 'archived' } }
-    });
+  // 1. Dashboard Stats (Full Financial Analytics + Period Filtering)
+  async getDashboardStats(query: AdminStatsQuery = {}): Promise<AdminDashboardStatsResponse> {
+    const nowVn = getVietnamYearMonth(new Date());
+    const selectedYear =
+      typeof query.year === 'number' && Number.isInteger(query.year) && query.year >= 2020 && query.year <= 2100
+        ? query.year
+        : nowVn.year;
+    const selectedMonth =
+      query.month === null
+        ? null
+        : typeof query.month === 'number' && Number.isInteger(query.month) && query.month >= 1 && query.month <= 12
+          ? query.month
+          : nowVn.month;
 
-    const revenueResult = await prisma.booking.aggregate({
-      where: { status: { in: ['confirmed', 'completed'] } },
-      _sum: { total_amount: true }
-    });
-    const bookingRevenue = revenueResult._sum.total_amount ? Number(revenueResult._sum.total_amount) : 0;
+    const [
+      totalStudents,
+      totalTutors,
+      totalCourses,
+      rawBookings,
+      rawOfflinePayments,
+      activeOfflineClasses,
+      rawTransactions,
+      rawTutors,
+      rawWallets,
+      completedPayoutAgg,
+      pendingTutors,
+      pendingPayoutAgg,
+      pendingVideoLessons,
+      pendingClassRequests,
+      pendingRefundTickets,
+      policySettings,
+    ] = await Promise.all([
+      prisma.studentProfile.count(),
+      prisma.tutorProfile.count(),
+      prisma.course.count({
+        where: { NOT: { status: 'archived' } },
+      }),
+      prisma.booking.findMany({
+        select: {
+          booking_id: true,
+          status: true,
+          payment_status: true,
+          total_amount: true,
+          platform_fee: true,
+          created_at: true,
+          course: {
+            select: {
+              type: true,
+              tutor_id: true,
+            },
+          },
+        },
+      }),
+      prisma.offlineClassPayment.findMany({
+        select: {
+          type: true,
+          status: true,
+          required_amount: true,
+          paid_amount: true,
+          penalty_amount: true,
+          refunded_amount: true,
+          paid_at: true,
+          created_at: true,
+        },
+      }),
+      prisma.offlineClass.count({
+        where: { status: 'ACTIVE' },
+      }),
+      prisma.transaction.findMany({
+        select: {
+          amount: true,
+          payment_method: true,
+          status: true,
+          created_at: true,
+        },
+      }),
+      prisma.tutorProfile.findMany({
+        include: {
+          user: {
+            select: {
+              email: true,
+              wallets: {
+                select: {
+                  balance: true,
+                  frozen_balance: true,
+                },
+              },
+            },
+          },
+          payouts: {
+            where: { status: 'completed' },
+            select: { amount: true },
+          },
+          offline_classes: {
+            where: { status: 'ACTIVE' },
+            select: { class_id: true },
+          },
+        },
+      }),
+      prisma.wallet.findMany({
+        select: {
+          balance: true,
+          frozen_balance: true,
+          user: {
+            select: { role: true },
+          },
+        },
+      }),
+      prisma.payout.aggregate({
+        where: { status: 'completed' },
+        _sum: { amount: true },
+      }),
+      prisma.tutorProfile.count({
+        where: { verified_status: 'pending' },
+      }),
+      prisma.payout.aggregate({
+        where: { status: 'pending' },
+        _count: { payout_id: true },
+        _sum: { amount: true },
+      }),
+      prisma.courseLesson.count({
+        where: { approval_status: 'pending' },
+      }),
+      prisma.classRequest.count({
+        where: { status: 'PENDING_ADMIN' },
+      }),
+      prisma.refundTicket.count({
+        where: { status: 'PENDING' },
+      }),
+      getPolicySettings(),
+    ]);
 
-    // Tính thêm hoa hồng nhận lớp offline từ bảng transactions
-    const commissionRevenueResult = await prisma.transaction.aggregate({
-      where: {
-        status: 'success',
-        description: { contains: 'Phí nhận lớp', mode: 'insensitive' }
-      },
-      _sum: { amount: true }
-    });
-    const commissionRevenue = commissionRevenueResult._sum.amount ? Number(commissionRevenueResult._sum.amount) : 0;
+    const bookingRecords: BookingStatRecord[] = rawBookings.map((b) => ({
+      booking_id: b.booking_id,
+      status: b.status,
+      payment_status: b.payment_status,
+      total_amount: Number(b.total_amount),
+      platform_fee: Number(b.platform_fee),
+      created_at: b.created_at,
+      course_type: b.course.type,
+      tutor_id: b.course.tutor_id,
+    }));
 
-    const totalRevenue = bookingRevenue + commissionRevenue;
+    const offlinePaymentRecords: OfflinePaymentStatRecord[] = rawOfflinePayments.map((p) => ({
+      type: p.type,
+      status: p.status,
+      required_amount: Number(p.required_amount),
+      paid_amount: p.paid_amount !== null ? Number(p.paid_amount) : null,
+      penalty_amount: p.penalty_amount !== null ? Number(p.penalty_amount) : null,
+      refunded_amount: p.refunded_amount !== null ? Number(p.refunded_amount) : null,
+      paid_at: p.paid_at,
+      created_at: p.created_at,
+    }));
 
-    const topTutors = await prisma.tutorProfile.findMany({
-      orderBy: { rating: 'desc' },
-      take: 5,
-      include: {
-        user: {
-          select: {
-            email: true
-          }
-        }
+    const txRecords: TransactionGatewayRecord[] = rawTransactions.map((t) => ({
+      amount: Number(t.amount),
+      payment_method: t.payment_method,
+      status: t.status,
+      created_at: t.created_at,
+    }));
+
+    const tutorInputs: TutorFinanceInput[] = rawTutors.map((t) => ({
+      tutor_id: t.tutor_id,
+      tutor_code: t.tutor_code || null,
+      name: t.full_name || t.user?.email || 'N/A',
+      email: t.user?.email || 'N/A',
+      avatar_url: t.avatar_url || null,
+      rating: t.rating ? Number(t.rating) : 0,
+      experience_years: t.experience_years || 0,
+      walletBalance: t.user?.wallets ? Number(t.user.wallets.balance) : 0,
+      frozenBalance: t.user?.wallets ? Number(t.user.wallets.frozen_balance) : 0,
+      totalWithdrawn: t.payouts.reduce((sum, po) => sum + Number(po.amount), 0),
+      offlineClassesCount: t.offline_classes.length,
+    }));
+
+    let totalAvailableBalance = 0;
+    let totalTutorBalance = 0;
+    let totalStudentBalance = 0;
+    let totalFrozenBalance = 0;
+
+    for (const w of rawWallets) {
+      if (w.user.role !== 'tutor' && w.user.role !== 'student') {
+        continue;
       }
+      const bal = Number(w.balance);
+      const frozen = Number(w.frozen_balance);
+      totalAvailableBalance += bal;
+      totalFrozenBalance += frozen;
+      if (w.user.role === 'tutor') {
+        totalTutorBalance += bal;
+      } else if (w.user.role === 'student') {
+        totalStudentBalance += bal;
+      }
+    }
+
+    const walletLiability: WalletLiabilitySummary = {
+      totalAvailableBalance,
+      totalTutorBalance,
+      totalStudentBalance,
+      totalFrozenBalance,
+      totalPaidOut: completedPayoutAgg._sum.amount ? Number(completedPayoutAgg._sum.amount) : 0,
+    };
+
+    const analytics = aggregateFinancialAnalytics({
+      bookings: bookingRecords,
+      offlinePayments: offlinePaymentRecords,
+      transactions: txRecords,
+      tutors: tutorInputs,
+      walletLiability,
+      selectedYear,
+      selectedMonth,
+      fallbackPlatformFeePercent: policySettings.platformFeePercent,
     });
 
-    const totalBookings = await prisma.booking.count();
-    const completedBookings = await prisma.booking.count({
-      where: { status: 'completed' }
-    });
-    const cancelledBookings = await prisma.booking.count({
-      where: { status: 'cancelled' }
-    });
+    const totalBookings = bookingRecords.length;
+    const paidBookings = bookingRecords.filter((b) => isPaidBooking(b)).length;
+    const confirmedBookings = bookingRecords.filter((b) => b.status === 'confirmed').length;
+    const completedBookings = bookingRecords.filter((b) => b.status === 'completed').length;
+    const cancelledBookings = bookingRecords.filter((b) => b.status === 'cancelled').length;
 
-    const completionRate = totalBookings > 0
-      ? Math.round((completedBookings / totalBookings) * 100)
-      : 0;
+    const completionRate =
+      paidBookings > 0 ? Math.round((completedBookings / paidBookings) * 100) : 0;
+    const paidConversionRate =
+      totalBookings > 0 ? Math.round((paidBookings / totalBookings) * 100) : 0;
+
+    const pendingActions: PendingActionsSummary = {
+      pendingTutors,
+      pendingPayoutsCount: pendingPayoutAgg._count.payout_id,
+      pendingPayoutsAmount: pendingPayoutAgg._sum.amount ? Number(pendingPayoutAgg._sum.amount) : 0,
+      pendingVideoLessons,
+      pendingClassRequests,
+      pendingRefundTickets,
+    };
 
     return {
       totalStudents,
       totalTutors,
       totalCourses,
-      totalRevenue,
+      totalRevenue: analytics.allTimeRevenue.netRevenue,
       completionRate,
       bookingStats: {
         total: totalBookings,
+        paid: paidBookings,
+        confirmed: confirmedBookings,
         completed: completedBookings,
-        cancelled: cancelledBookings
+        cancelled: cancelledBookings,
+        activeOfflineClasses,
+        paidConversionRate,
       },
-      topTutors: topTutors.map(t => ({
+      topTutors: analytics.tutorEarnings.slice(0, 5).map((t) => ({
         tutor_id: t.tutor_id,
-        name: t.full_name || t.user?.email || 'N/A',
-        email: t.user?.email || 'N/A',
-        avatar_url: t.avatar_url || null,
-        rating: t.rating ? Number(t.rating) : 0,
-        experience_years: t.experience_years || 0
-      }))
+        name: t.name,
+        email: t.email,
+        avatar_url: t.avatar_url,
+        rating: t.rating,
+        experience_years: t.experience_years,
+      })),
+      period: {
+        year: selectedYear,
+        month: selectedMonth,
+        availableYears: analytics.availableYears,
+      },
+      allTimeRevenue: analytics.allTimeRevenue,
+      selectedPeriodRevenue: analytics.selectedPeriodRevenue,
+      previousPeriodRevenue: analytics.previousPeriodRevenue,
+      netRevenueGrowthPercent: analytics.netRevenueGrowthPercent,
+      gmvGrowthPercent: analytics.gmvGrowthPercent,
+      monthlySeries: analytics.monthlySeries,
+      revenueByChannel: analytics.revenueByChannel,
+      paymentGateways: analytics.paymentGateways,
+      tutorEarnings: analytics.tutorEarnings,
+      walletLiability,
+      pendingActions,
     };
   },
 
@@ -471,17 +691,62 @@ export const adminRepository = {
   },
 
   // 5. Payments & Payouts History
-  async getTransactions(filters: { page: number; limit: number }) {
+  async getTransactions(filters: {
+    page: number;
+    limit: number;
+    search?: string;
+    paymentMethod?: string;
+    status?: string;
+  }) {
     const page = filters.page || 1;
     const limit = filters.limit || 10;
     const skip = (page - 1) * limit;
 
+    const whereClause: any = {};
+
+    if (filters.paymentMethod === 'zalopay') {
+      whereClause.payment_method = PaymentMethod.zalopay;
+    } else if (filters.paymentMethod === 'wallet') {
+      // Gộp cả các giao dịch 'mock' cũ vào bộ lọc Ví nội bộ
+      whereClause.payment_method = { in: [PaymentMethod.wallet, PaymentMethod.mock] };
+    }
+
+    if (
+      filters.status &&
+      Object.values(TransactionStatus).includes(filters.status as TransactionStatus)
+    ) {
+      whereClause.status = filters.status as TransactionStatus;
+    }
+
+    if (filters.search) {
+      const q = filters.search.trim();
+      if (q) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q);
+        const orConditions: any[] = [
+          { description: { contains: q, mode: 'insensitive' } },
+          { zalopay_order_id: { contains: q, mode: 'insensitive' } },
+          { zalopay_trans_id: { contains: q, mode: 'insensitive' } },
+          { user: { email: { contains: q, mode: 'insensitive' } } },
+          { user: { student_profile: { full_name: { contains: q, mode: 'insensitive' } } } },
+          { user: { tutor_profile: { full_name: { contains: q, mode: 'insensitive' } } } },
+          { user: { admin_profile: { full_name: { contains: q, mode: 'insensitive' } } } },
+          { booking: { course: { title: { contains: q, mode: 'insensitive' } } } },
+        ];
+        if (isUuid) {
+          orConditions.unshift({ transaction_id: q });
+        }
+        whereClause.OR = orConditions;
+      }
+    }
+
     const [transactions, total] = await Promise.all([
       prisma.transaction.findMany({
+        where: whereClause,
         include: {
           user: {
             select: {
               email: true,
+              role: true,
               student_profile: { select: { full_name: true } },
               tutor_profile: { select: { full_name: true } },
               admin_profile: { select: { full_name: true } }
@@ -501,7 +766,7 @@ export const adminRepository = {
         skip,
         take: limit
       }),
-      prisma.transaction.count()
+      prisma.transaction.count({ where: whereClause })
     ]);
 
     const mappedTransactions = transactions.map((t: any) => {

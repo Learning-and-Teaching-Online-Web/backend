@@ -7,11 +7,29 @@ export const adminController = {
   // 1. Dashboard Statistics
   async getDashboardStats(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const stats = await adminService.getDashboardStats();
+      const rawYear = req.query.year;
+      const rawMonth = req.query.month;
+
+      const parsedYear =
+        typeof rawYear === 'string' && rawYear.trim() !== '' ? Number(rawYear) : undefined;
+      let parsedMonth: number | null | undefined = undefined;
+      if (typeof rawMonth === 'string' && rawMonth.trim() !== '') {
+        if (rawMonth.trim().toLowerCase() === 'all' || rawMonth.trim() === '0') {
+          parsedMonth = null;
+        } else {
+          parsedMonth = Number(rawMonth);
+        }
+      }
+
+      const stats = await adminService.getDashboardStats({
+        year: parsedYear,
+        month: parsedMonth,
+      });
       res.status(200).json({ success: true, data: stats });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error in getDashboardStats:', error);
-      res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+      const message = error instanceof Error ? error.message : 'Internal server error';
+      res.status(500).json({ success: false, error: message });
     }
   },
 
