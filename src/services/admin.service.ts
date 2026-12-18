@@ -2,6 +2,7 @@ import { adminRepository } from '../repositories/admin.repository';
 import { prisma } from '../config/prisma';
 import { markDirty, markTutorDirty, markUserDirty, scheduleStaticDocsReindex } from './advisorIndexer.service';
 import { syncVideoCoursePublishEligibility } from './course.service';
+import { handleUserSuspended } from './tutorRefund.service';
 import {
   cloneDefaultFaqTemplates,
   cloneDefaultSectionTemplates,
@@ -69,7 +70,14 @@ export const adminService = {
     }
     const updatedUser = await adminRepository.updateUserStatus(userId, status as UserStatus);
     markUserDirty(userId);
-    return updatedUser;
+
+    // Khóa tài khoản: thu hồi phiên đăng nhập + hủy buổi online sắp tới. Tiền KHÔNG tự hoàn,
+    // Admin hoàn từng đơn qua API /admin/bookings/:bookingId/refund.
+    let suspension: Awaited<ReturnType<typeof handleUserSuspended>> | null = null;
+    if (status === 'suspended' && user.status !== 'suspended') {
+      suspension = await handleUserSuspended(userId);
+    }
+    return suspension ? { ...updatedUser, suspension } : updatedUser;
   },
 
   async updateUserRole(userId: string, role: string) {

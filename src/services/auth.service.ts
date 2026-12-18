@@ -5,6 +5,8 @@ import { jwtUtil } from '../utils/jwt.util';
 import { supabaseAdmin } from '../config/supabase';
 import { emailService } from './email.service';
 
+export const SUSPENDED_ACCOUNT_MESSAGE = 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.';
+
 export const authService = {
   // Logic Đăng ký tài khoản (Tạo user + gửi email xác minh)
   async signUp(body: any) {
@@ -135,6 +137,10 @@ export const authService = {
       }
     }
 
+    if (user.status === 'suspended') {
+      throw new Error(SUSPENDED_ACCOUNT_MESSAGE);
+    }
+
     // Tạo cặp token JWT (access_token: 2h, refresh_token: 7d)
     const tokenPayload = { userId: user.user_id, email: user.email, role: user.role, full_name: user.full_name };
     const accessToken = jwtUtil.generateAccessToken(tokenPayload);
@@ -214,6 +220,10 @@ export const authService = {
     const existingUser: any = await userRepository.findByEmail(email);
 
     if (existingUser) {
+      if (existingUser.status === 'suspended') {
+        throw new Error(SUSPENDED_ACCOUNT_MESSAGE);
+      }
+
       // Cập nhật social_provider = 'google', social_id và email_verified = true
       await userRepository.updateSocialInfo(existingUser.user_id, 'google', googleId);
 
@@ -308,6 +318,11 @@ export const authService = {
     if (new Date() > new Date(savedToken.expires_at)) {
       await userRepository.deleteRefreshToken(refreshTokenInput);
       throw new Error('Refresh Token đã hết hạn, vui lòng đăng nhập lại');
+    }
+
+    if (savedToken.user?.status === 'suspended') {
+      await userRepository.deleteRefreshToken(refreshTokenInput);
+      throw new Error(SUSPENDED_ACCOUNT_MESSAGE);
     }
 
     const newAccessToken = jwtUtil.generateAccessToken({
