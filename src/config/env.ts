@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 
-dotenv.config();
+// DOTENV_CONFIG_PATH=.env.test (npm run dev:test) ➜ dùng DB test; không đặt ➜ .env (DB thật)
+dotenv.config({ path: process.env.DOTENV_CONFIG_PATH || ".env" });
 
 /** Đọc số không âm từ biến môi trường; giá trị rỗng/không hợp lệ ➜ dùng mặc định (0 vẫn hợp lệ). */
 function parseNonNegativeNumber(raw: string | undefined, fallback: number): number {

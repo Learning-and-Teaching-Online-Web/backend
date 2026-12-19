@@ -77,6 +77,10 @@ export const bookingService = {
       throw new Error('Khóa học này hiện chưa mở bán công khai để đăng ký');
     }
 
+    if (course.tutor?.user?.status && course.tutor.user.status !== 'active') {
+      throw new Error('Tài khoản gia sư của khóa học này hiện đang bị khóa, tạm thời không thể đăng ký.');
+    }
+
     if (course.type === 'video') {
       const approvedCount = Array.isArray(course.lessons)
         ? course.lessons.filter((l: any) => (l.approval_status ?? 'approved') === 'approved').length
@@ -319,6 +323,14 @@ export const bookingService = {
 
     if (booking.status === 'cancelled') {
       throw new Error('Đơn đăng ký đã bị hủy, không thể tiến hành thanh toán.');
+    }
+
+    if (booking.status === 'refunded' || booking.payment_status === 'refunded') {
+      throw new Error('Đơn đăng ký này đã được hoàn tiền, không thể thanh toán lại.');
+    }
+
+    if (booking.course?.tutor?.user?.status && booking.course.tutor.user.status !== 'active') {
+      throw new Error('Tài khoản gia sư của khóa học này hiện đang bị khóa, tạm thời không thể thanh toán.');
     }
 
     if (booking.course.type === 'video') {

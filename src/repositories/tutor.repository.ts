@@ -357,7 +357,8 @@ export const tutorRepository = {
     const formattedTransactions = [
       ...walletTransactions.map((tx: any) => {
         const desc = tx.description || '';
-        const isExpense = desc.toLowerCase().includes('phí nhận lớp');
+        const lowerDesc = desc.toLowerCase();
+        const isExpense = lowerDesc.includes('phí nhận lớp') || lowerDesc.includes('thu hồi');
         return {
           transaction_id: tx.transaction_id,
           type: (isExpense ? 'expense' : 'earning') as any,
@@ -386,21 +387,26 @@ export const tutorRepository = {
   // Create a withdrawal payout request
   async withdrawFunds(userId: string, tutorId: string, amount: number, bankName: string, bankAccount: string) {
     return await (prisma as any).$transaction(async (tx: any) => {
-      const wallet = await tx.wallet.findUnique({
-        where: { user_id: userId }
+      // Kiểm tra trạng thái tài khoản từ DB (JWT không biết tài khoản vừa bị khóa)
+      const owner = await tx.user.findUnique({
+        where: { user_id: userId },
+        select: { status: true }
       });
-      if (!wallet || Number(wallet.balance) < amount) {
-        throw new Error('Số dư ví không đủ để rút số tiền này.');
+      if (!owner || owner.status !== 'active') {
+        throw new Error('Tài khoản đang bị khóa, tạm thời không thể rút tiền. Vui lòng liên hệ quản trị viên.');
       }
 
-      // Trừ tiền ở balance và cộng vào frozen_balance (chờ duyệt)
-      await tx.wallet.update({
-        where: { user_id: userId },
+      // Trừ tiền có điều kiện (balance >= amount) trong 1 câu lệnh để tránh rút trùng/đua với thu hồi tiền
+      const debited = await tx.wallet.updateMany({
+        where: { user_id: userId, balance: { gte: amount } },
         data: {
           balance: { decrement: amount },
           frozen_balance: { increment: amount }
         }
       });
+      if (debited.count !== 1) {
+        throw new Error('Số dư ví không đủ để rút số tiền này.');
+      }
 
       // Tạo lệnh rút tiền (Payout)
       const payout = await tx.payout.create({

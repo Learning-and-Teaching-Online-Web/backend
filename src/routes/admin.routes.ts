@@ -36,6 +36,10 @@ adminRoutes.get('/transactions', adminController.getTransactions);
 adminRoutes.get('/payouts', adminController.getPayouts);
 adminRoutes.patch('/payouts/:payoutId/status', adminController.updatePayoutStatus);
 
+// 5b. Hoàn tiền thủ công khi gia sư bị khóa
+adminRoutes.get('/tutors/:tutorId/affected-bookings', adminController.getTutorAffectedBookings);
+adminRoutes.post('/bookings/:bookingId/refund', adminController.refundBooking);
+
 // 6. Offline Class Requests management
 adminRoutes.get('/class-requests', classRequestController.adminGetAll);
 adminRoutes.patch('/class-requests/:id/approve-open', classRequestController.adminApproveOpen);

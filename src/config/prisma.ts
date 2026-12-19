@@ -9,6 +9,15 @@ if (!connectionString) {
   throw new Error("DATABASE_URL environment variable is missing");
 }
 
+// Chỉ in host (không in mật khẩu) để biết đang chạy DB thật hay DB test
+try {
+  const dbUrl = new URL(connectionString);
+  const projectRef = decodeURIComponent(dbUrl.username).split(".")[1] || "-";
+  console.log(`[DB] env=${process.env.DOTENV_CONFIG_PATH || ".env"} project=${projectRef} host=${dbUrl.host}`);
+} catch {
+  console.warn("[DB] DATABASE_URL không đúng định dạng URL");
+}
+
 const pool = new Pool({ connectionString });
 const adapter = new PrismaPg(pool);
 

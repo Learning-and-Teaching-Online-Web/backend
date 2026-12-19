@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { adminService, PolicyValidationError } from '../services/admin.service';
+import { getAffectedBookings, refundBooking } from '../services/tutorRefund.service';
 
 export const adminController = {
   // 1. Dashboard Statistics
@@ -201,6 +202,39 @@ export const adminController = {
     } catch (error: any) {
       console.error('Error in getPayouts:', error);
       res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+    }
+  },
+
+  async getTutorAffectedBookings(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const data = await getAffectedBookings(req.params.tutorId as string);
+      res.status(200).json({ success: true, data });
+    } catch (error: unknown) {
+      console.error('Error in getTutorAffectedBookings:', error);
+      const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+      res.status(400).json({ success: false, error: message });
+    }
+  },
+
+  async refundBooking(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { amount, clawbackFromTutor, note } = req.body ?? {};
+      if (amount === undefined || amount === null || amount === '') {
+        res.status(400).json({ success: false, error: 'Thiếu số tiền hoàn' });
+        return;
+      }
+      const result = await refundBooking({
+        bookingId: req.params.bookingId as string,
+        amount: Number(amount),
+        clawbackFromTutor: clawbackFromTutor !== false,
+        note: typeof note === 'string' ? note : undefined,
+        adminId: req.user?.id
+      });
+      res.status(200).json({ success: true, message: 'Hoàn tiền thành công', data: result });
+    } catch (error: unknown) {
+      console.error('Error in refundBooking:', error);
+      const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+      res.status(400).json({ success: false, error: message });
     }
   },
 
