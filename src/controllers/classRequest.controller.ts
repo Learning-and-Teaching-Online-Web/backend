@@ -18,6 +18,30 @@ import {
   type EscrowPaymentSnapshot,
   type TutorApplicationSnapshot,
 } from '../utils/offlineClassReapply.util';
+import { platformCommissionService } from '../services/platformCommission.service';
+
+async function buildSubjectNameMap(items: Array<{ subject_id?: string | null }>): Promise<Map<string, string>> {
+  const ids = Array.from(
+    new Set(
+      items
+        .map((item) => item?.subject_id)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+
+  const subjects = await (prisma as any).subject.findMany({
+    where: { subject_id: { in: ids } },
+    select: { subject_id: true, name: true },
+  });
+  for (const s of subjects) {
+    if (s.subject_id && s.name) {
+      map.set(s.subject_id, s.name);
+    }
+  }
+  return map;
+}
 
 export function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
@@ -226,6 +250,21 @@ async function checkAndActivateOfflineClass(classRequestId: string) {
       data: { class_id: offlineClass.class_id },
     });
 
+    // Ghi nhận log hoa hồng phí nhận lớp Offline cho Admin
+    const placementFeeAmount = Number(tutorPayment.paid_amount ?? tutorPayment.required_amount ?? 0);
+    if (placementFeeAmount > 0) {
+      await platformCommissionService.recordOfflinePlacementFee(tx, {
+        offlinePaymentId: tutorPayment.payment_id,
+        offlineClassId: offlineClass.class_id,
+        sourceUserId: tutorPayment.payer_user_id || null,
+        classCode: offlineClass.class_offline_code || null,
+        grossAmount: Number(offlineClass.class_salary || 0) || placementFeeAmount,
+        commissionRate: Number(offlineClass.commission_rate ?? policy.commissionRatePercent),
+        commissionAmount: placementFeeAmount,
+        occurredAt: tutorPayment.paid_at || now,
+      });
+    }
+
     return offlineClass;
   });
 }
@@ -372,7 +411,7 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
             payment_method: 'wallet',
             category: 'refund',
             direction: 'credit',
-            description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp`,
+            description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} ${faultPartyOverride === 'TUTOR' ? 'do Gia sư từ chối/hủy nhận lớp' : 'do Gia sư trễ hạn thanh toán phí nhận lớp'}`,
             status: 'success',
             paid_at: new Date(),
           },
@@ -659,8 +698,9 @@ export const classRequestController = {
 
       const reqUser = (req as any).user;
       const isAdmin = reqUser?.role === 'admin';
+      const PUBLIC_ACTIVE_APP_STATUSES = new Set(['PENDING', 'APPROVED', 'APPROVED_WAITING_FEE']);
 
-      const sanitizedApplications = (classRequest.applications || []).map((app: any) => ({
+      const sanitizeApp = (app: any) => ({
         ...app,
         applicant_phone: isAdmin ? (app.applicant_phone || app.tutor?.phone || '') : undefined,
         tutor: app.tutor
@@ -679,7 +719,30 @@ export const classRequestController = {
               certificates: app.tutor.certificates || [],
             }
           : undefined,
-      }));
+      });
+
+      const allApplications = classRequest.applications || [];
+      // Với người dùng công khai (không phải Admin): chỉ hiển thị các đơn đang hoạt động (PENDING/APPROVED),
+      // ẩn các đơn trễ hạn (EXPIRED), đã hủy (CANCELLED) hoặc bị từ chối (REJECTED) khỏi danh sách công khai.
+      const visibleApplications = isAdmin
+        ? allApplications
+        : allApplications.filter((app: any) => PUBLIC_ACTIVE_APP_STATUSES.has(String(app.status || '').toUpperCase()));
+
+      const sanitizedApplications = visibleApplications.map(sanitizeApp);
+
+      // Riêng gia sư đang đăng nhập: trả thêm thông tin đơn cũ của chính họ (nếu từng EXPIRED/CANCELLED/REJECTED)
+      // để khung đăng ký cá nhân vẫn hiển thị thông báo đăng ký lại mà không lộ lên bảng công khai.
+      let myPreviousApplication: any = null;
+      if (!isAdmin && reqUser?.user_id) {
+        const myInactive = allApplications.find(
+          (app: any) =>
+            app.tutor?.user_id === reqUser.user_id &&
+            !PUBLIC_ACTIVE_APP_STATUSES.has(String(app.status || '').toUpperCase())
+        );
+        if (myInactive) {
+          myPreviousApplication = sanitizeApp(myInactive);
+        }
+      }
 
       const selTutorMap = await buildSelectedTutorMap([classRequest]);
 
@@ -688,6 +751,7 @@ export const classRequestController = {
           ...formatClassRequestResponse(classRequest, selTutorMap),
           is_active_offline_class: false,
           applications: sanitizedApplications,
+          my_previous_application: myPreviousApplication,
           payments: classRequest.payments,
         },
       });
@@ -2074,14 +2138,17 @@ export const classRequestController = {
           })
         : [];
 
-      const studentTutorMap = await buildSelectedTutorMap(requests);
+      const [studentTutorMap, offlineSubjectMap] = await Promise.all([
+        buildSelectedTutorMap(requests),
+        buildSubjectNameMap(offlineClasses),
+      ]);
       const formattedRequests = requests.map((cls: any) => ({
         ...formatClassRequestResponse(cls, studentTutorMap),
         is_active_offline_class: false,
       }));
 
       const formattedOfflineClasses = offlineClasses.map((cls: any) => ({
-        ...formatClassRequestResponse(cls),
+        ...formatOfflineClassResponse(cls, cls.subject_id ? offlineSubjectMap.get(cls.subject_id) : undefined),
         is_active_offline_class: true,
         tutor_name: cls.tutor?.full_name,
         tutor_phone: cls.tutor?.phone,
@@ -2293,7 +2360,10 @@ export const classRequestController = {
         }),
       ]);
 
-      const policy = await getPolicySettings();
+      const [policy, tutorOfflineSubjectMap] = await Promise.all([
+        getPolicySettings(),
+        buildSubjectNameMap(offlineClasses),
+      ]);
       const formattedRequests = requests.map((cls: any) => {
         const myApp = pickLatestTutorApplication<TutorApplicationSnapshot>(cls.applications);
         const selCode = cls.selected_tutor_code ? String(cls.selected_tutor_code).trim().toLowerCase() : '';
@@ -2325,7 +2395,7 @@ export const classRequestController = {
       });
 
       const formattedOfflineClasses = offlineClasses.map((cls: any) => ({
-        ...formatOfflineClassResponse(cls),
+        ...formatOfflineClassResponse(cls, cls.subject_id ? tutorOfflineSubjectMap.get(cls.subject_id) : undefined),
         is_active_offline_class: true,
         is_directed_to_me: true,
         is_assigned_to_me: true,

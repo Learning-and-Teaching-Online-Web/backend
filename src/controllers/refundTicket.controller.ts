@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/prisma';
 import { computePercentAmount, getPolicySettings } from '../services/systemConfig.service';
+import { platformCommissionService } from '../services/platformCommission.service';
 
 export const refundTicketController = {
   // 1. Học viên hoặc Gia sư gửi yêu cầu hủy lớp & hoàn tiền (trong 7 ngày kể từ assigned_at)
@@ -26,6 +27,8 @@ export const refundTicketController = {
           ? { OR: [{ class_id: classId }, { class_offline_code: classId }] }
           : { class_offline_code: classId },
         include: {
+          student: { select: { user_id: true } },
+          tutor: { select: { user_id: true } },
           payments: true,
           refund_tickets: {
             where: { status: { in: ['PENDING', 'APPROVED', 'COMPLETED'] } },
@@ -37,16 +40,30 @@ export const refundTicketController = {
         return res.status(404).json({ message: 'Không tìm thấy thông tin lớp học offline.' });
       }
 
+      // Verify caller belongs to this offline class (assigned student, assigned tutor, or admin)
+      const isAssignedTutor = offlineClass.tutor?.user_id === user.user_id;
+      const isAssignedStudent =
+        offlineClass.student?.user_id === user.user_id ||
+        (!offlineClass.student?.user_id &&
+          offlineClass.email &&
+          user.email &&
+          String(offlineClass.email).toLowerCase() === String(user.email).toLowerCase());
+      if (user.role !== 'admin' && !isAssignedTutor && !isAssignedStudent) {
+        return res.status(403).json({ message: 'Bạn không có quyền gửi yêu cầu hủy cho lớp học này.' });
+      }
+
       if (offlineClass.status !== 'ACTIVE') {
         return res.status(400).json({ message: 'Lớp học hiện không ở trạng thái ACTIVE để tạo yêu cầu hủy.' });
       }
 
-      // Check 7-day refund deadline
+      // Check protection window refund_deadline
       const now = new Date();
-      const deadline = new Date(offlineClass.refund_deadline);
-      if (now > deadline) {
+      const deadline = offlineClass.refund_deadline ? new Date(offlineClass.refund_deadline) : null;
+      if (!deadline || Number.isNaN(deadline.getTime()) || now > deadline) {
         return res.status(400).json({
-          message: `Đã quá thời hạn 7 ngày được phép gửi yêu cầu hủy/hoàn tiền. Hạn chót là: ${deadline.toLocaleString('vi-VN')}`,
+          message: deadline && !Number.isNaN(deadline.getTime())
+            ? `Đã quá thời hạn bảo hộ được phép gửi yêu cầu hủy/hoàn tiền. Hạn chót là: ${deadline.toLocaleString('vi-VN')}`
+            : 'Lớp học này không có thời hạn bảo hộ hoàn tiền hợp lệ.',
         });
       }
 
@@ -255,98 +272,130 @@ export const refundTicketController = {
       const studentPayment = payments.find((p: any) => p.type === 'STUDENT_TUITION');
       const tutorPayment = payments.find((p: any) => p.type === 'TUTOR_PLACEMENT_FEE');
 
-      // Execute transaction: Credit wallets, update payments, update class, set ticket COMPLETED
-      const [updatedTicket] = await (prisma as any).$transaction([
-        (prisma as any).refundTicket.update({
+      const trimmedAdminNote = typeof admin_note === 'string' && admin_note.trim() ? admin_note.trim() : null;
+      const now = new Date();
+      const faultLabel = fault_type === 'TUTOR_FAULT' ? 'Lỗi từ phía Gia sư' : 'Lỗi từ phía Học viên';
+      const classCodeLabel = offlineClass.class_offline_code || ticket.class_id.slice(0, 8);
+
+      // Execute transaction: Credit wallets, update payments, update class, set ticket COMPLETED, update commission logs
+      const updatedTicket = await (prisma as any).$transaction(async (tx: any) => {
+        const savedTicket = await tx.refundTicket.update({
           where: { ticket_id: ticketId },
           data: {
             fault_type: fault_type as any,
-            admin_note: admin_note || null,
+            admin_note: trimmedAdminNote,
             status: 'COMPLETED',
             student_penalty_amount: studentPenalty,
             student_refund_amount: studentRefund,
             tutor_penalty_amount: tutorPenalty,
             tutor_refund_amount: tutorRefund,
             processed_by: adminUser.user_id,
-            processed_at: new Date(),
+            processed_at: now,
           },
-        }),
-        (prisma as any).offlineClass.update({
+        });
+
+        await tx.offlineClass.update({
           where: { class_id: ticket.class_id },
           data: {
             status: 'CANCELLED',
-            admin_note: `Lớp bị hủy qua RefundTicket (${fault_type}). ${admin_note || ''}`,
+            admin_note: `Lớp bị hủy qua RefundTicket (${fault_type}). ${trimmedAdminNote || ''}`.trim(),
           },
-        }),
-        ...(studentPayment
-          ? [
-              (prisma as any).offlineClassPayment.update({
-                where: { payment_id: studentPayment.payment_id },
-                data: {
-                  status: studentPenalty > 0 ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
-                  penalty_amount: studentPenalty,
-                  refunded_amount: studentRefund,
-                  refunded_at: new Date(),
-                },
-              }),
-            ]
-          : []),
-        ...(tutorPayment
-          ? [
-              (prisma as any).offlineClassPayment.update({
-                where: { payment_id: tutorPayment.payment_id },
-                data: {
-                  status: tutorPenalty > 0 ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
-                  penalty_amount: tutorPenalty,
-                  refunded_amount: tutorRefund,
-                  refunded_at: new Date(),
-                },
-              }),
-            ]
-          : []),
-        ...(studentUserId && studentRefund > 0
-          ? [
-              (prisma as any).wallet.upsert({
-                where: { user_id: studentUserId },
-                create: { user_id: studentUserId, balance: studentRefund },
-                update: { balance: { increment: studentRefund }, updated_at: new Date() },
-              }),
-              (prisma as any).transaction.create({
-                data: {
-                  user_id: studentUserId,
-                  amount: studentRefund,
-                  payment_method: 'wallet',
-                  category: 'refund',
-                  direction: 'credit',
-                  description: `Hoàn tiền hủy lớp Offline (Mã lớp gốc: ${offlineClass.class_offline_code || ''}) - Lý do: ${fault_type === 'TUTOR_FAULT' ? 'Lỗi từ phía Gia sư' : 'Lỗi từ phía Học viên'}`,
-                  status: 'refunded',
-                  paid_at: new Date(),
-                },
-              }),
-            ]
-          : []),
-        ...(tutorUserId && tutorRefund > 0
-          ? [
-              (prisma as any).wallet.upsert({
-                where: { user_id: tutorUserId },
-                create: { user_id: tutorUserId, balance: tutorRefund },
-                update: { balance: { increment: tutorRefund }, updated_at: new Date() },
-              }),
-              (prisma as any).transaction.create({
-                data: {
-                  user_id: tutorUserId,
-                  amount: tutorRefund,
-                  payment_method: 'wallet',
-                  category: 'refund',
-                  direction: 'credit',
-                  description: `Hoàn phí nhận lớp Offline (Mã lớp gốc: ${offlineClass.class_offline_code || ''}) - Lý do: ${fault_type === 'TUTOR_FAULT' ? 'Lỗi từ phía Gia sư' : 'Lỗi từ phía Học viên'}`,
-                  status: 'refunded',
-                  paid_at: new Date(),
-                },
-              }),
-            ]
-          : []),
-      ]);
+        });
+
+        if (studentPayment) {
+          await tx.offlineClassPayment.update({
+            where: { payment_id: studentPayment.payment_id },
+            data: {
+              status: studentPenalty > 0 ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
+              penalty_amount: studentPenalty,
+              refunded_amount: studentRefund,
+              refunded_at: now,
+            },
+          });
+        }
+
+        if (tutorPayment) {
+          await tx.offlineClassPayment.update({
+            where: { payment_id: tutorPayment.payment_id },
+            data: {
+              status: tutorPenalty > 0 ? 'PARTIALLY_REFUNDED' : 'REFUNDED',
+              penalty_amount: tutorPenalty,
+              refunded_amount: tutorRefund,
+              refunded_at: now,
+            },
+          });
+        }
+
+        if (studentUserId && studentRefund > 0) {
+          await tx.wallet.upsert({
+            where: { user_id: studentUserId },
+            create: { user_id: studentUserId, balance: studentRefund },
+            update: { balance: { increment: studentRefund }, updated_at: now },
+          });
+          await tx.transaction.create({
+            data: {
+              user_id: studentUserId,
+              amount: studentRefund,
+              payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
+              description: `Hoàn tiền hủy lớp Offline (Mã lớp: MS: ${classCodeLabel}) - ${faultLabel}${studentPenalty > 0 ? ` (khấu trừ ${policy.studentFaultPenaltyPercent}% phí phạt)` : ' (hoàn 100%)'}`,
+              admin_note: trimmedAdminNote,
+              status: 'refunded',
+              paid_at: now,
+            },
+          });
+        }
+
+        if (tutorUserId && tutorRefund > 0) {
+          await tx.wallet.upsert({
+            where: { user_id: tutorUserId },
+            create: { user_id: tutorUserId, balance: tutorRefund },
+            update: { balance: { increment: tutorRefund }, updated_at: now },
+          });
+          await tx.transaction.create({
+            data: {
+              user_id: tutorUserId,
+              amount: tutorRefund,
+              payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
+              description: `Hoàn phí nhận lớp Offline (Mã lớp: MS: ${classCodeLabel}) - ${faultLabel}${tutorPenalty > 0 ? ` (khấu trừ ${policy.tutorFaultPenaltyPercent}% phí phạt)` : ' (hoàn 100%)'}`,
+              admin_note: trimmedAdminNote,
+              status: 'refunded',
+              paid_at: now,
+            },
+          });
+        }
+
+        // Reverse original offline placement fee commission log (since class was cancelled in protection window)
+        await platformCommissionService.reverseOfflinePlacementFee(
+          tx,
+          { offlinePaymentId: tutorPayment?.payment_id || null, offlineClassId: ticket.class_id },
+          `Hủy lớp Offline trong hạn bảo hộ (${faultLabel})${trimmedAdminNote ? `: ${trimmedAdminNote}` : ''}`
+        );
+
+        // Record retained penalty revenue log (10% student penalty or 20% tutor penalty)
+        const isStudentFault = fault_type === 'STUDENT_FAULT';
+        const penaltyAmount = isStudentFault ? studentPenalty : tutorPenalty;
+        if (penaltyAmount > 0) {
+          await platformCommissionService.recordRefundPenalty(tx, {
+            refundTicketId: ticketId,
+            offlineClassId: ticket.class_id,
+            offlinePaymentId: (isStudentFault ? studentPayment?.payment_id : tutorPayment?.payment_id) || null,
+            sourceUserId: isStudentFault ? studentUserId : tutorUserId,
+            classCode: offlineClass.class_offline_code || null,
+            faultType: fault_type,
+            grossAmount: isStudentFault ? studentTuition : tutorFee,
+            penaltyRate: isStudentFault ? policy.studentFaultPenaltyPercent : policy.tutorFaultPenaltyPercent,
+            penaltyAmount,
+            adminNote: trimmedAdminNote,
+            occurredAt: now,
+          });
+        }
+
+        return savedTicket;
+      });
 
       return res.json({
         message: 'Đã xử lý chốt hủy lớp và hoàn tiền thành công!',

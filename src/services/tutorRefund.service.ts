@@ -13,6 +13,7 @@
  */
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { platformCommissionService } from './platformCommission.service';
 
 export const REFUND_DESCRIPTION_PREFIX = 'Hoàn tiền khóa học';
 export const CLAWBACK_DESCRIPTION_PREFIX = 'Thu hồi tiền khóa học';
@@ -269,6 +270,7 @@ export async function refundBooking(input: RefundBookingInput) {
         category: 'refund',
         direction: 'credit',
         description: `${REFUND_DESCRIPTION_PREFIX}: ${title}`,
+        admin_note: note ?? 'Hoàn tiền do gia sư bị khóa tài khoản',
         status: 'success',
         paid_at: now
       }
@@ -304,12 +306,20 @@ export async function refundBooking(input: RefundBookingInput) {
             category: 'clawback',
             direction: 'debit',
             description: `${CLAWBACK_DESCRIPTION_PREFIX}: ${title} (hoàn cho học viên)`,
+            admin_note: note ?? 'Thu hồi học phí do hoàn tiền cho học viên khi tài khoản bị khóa',
             status: 'success',
             paid_at: now
           }
         });
       }
     }
+
+    // Đánh dấu đảo ngược (REVERSED) log hoa hồng khóa học vì đơn đã hoàn tiền
+    await platformCommissionService.reverseCourseCommission(
+      tx,
+      booking.booking_id,
+      note ?? 'Hoàn tiền do gia sư bị khóa tài khoản'
+    );
 
     if (input.adminId) {
       await tx.adminLog.create({

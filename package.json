@@ -13,7 +13,9 @@
     "export:excel": "tsx scripts/export-db-to-excel.ts",
     "prisma:test": "cross-env DOTENV_CONFIG_PATH=.env.test prisma",
     "backfill:tx:test": "cross-env DOTENV_CONFIG_PATH=.env.test tsx scripts/backfill-transaction-labels.ts",
-    "backfill:tx": "tsx scripts/backfill-transaction-labels.ts"
+    "backfill:tx": "tsx scripts/backfill-transaction-labels.ts",
+    "backfill:commission": "tsx scripts/backfill-commission-logs.ts",
+    "backfill:commission:test": "cross-env DOTENV_CONFIG_PATH=.env.test tsx scripts/backfill-commission-logs.ts"
   },
   "keywords": [],
   "author": "",

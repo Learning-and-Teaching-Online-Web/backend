@@ -4,6 +4,7 @@ import { userRepository } from '../repositories/user.repository';
 import { prisma } from '../config/prisma';
 import { computePercentAmount, getPolicySettings } from './systemConfig.service';
 import { resolveTransactionLabel } from '../utils/transactionLabel.util';
+import { platformCommissionService } from './platformCommission.service';
 
 export function computeEnrolledCourseProgress(
   b: any,
@@ -429,6 +430,19 @@ export const bookingService = {
           paid_at: new Date()
         }
       });
+
+      // Record platform commission log
+      if (platformFee > 0) {
+        await platformCommissionService.recordCourseCommission(tx, {
+          bookingId,
+          sourceUserId: userId,
+          courseTitle: booking.course.title,
+          grossAmount: totalAmount,
+          commissionAmount: platformFee,
+          commissionRate: policy.platformFeePercent,
+          occurredAt: new Date(),
+        });
+      }
 
       // Update booking status to paid & confirmed
       return await tx.booking.update({
