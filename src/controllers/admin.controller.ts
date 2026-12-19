@@ -259,7 +259,7 @@ export const adminController = {
   async updatePayoutStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const payoutId = req.params.payoutId as string;
-      const { status } = req.body;
+      const { status, admin_note } = req.body;
       const adminId = req.user?.id;
 
       if (!status) {
@@ -267,11 +267,26 @@ export const adminController = {
         return;
       }
 
-      const payout = await adminService.updatePayoutStatus(payoutId, status, adminId);
+      const payout = await adminService.updatePayoutStatus(
+        payoutId,
+        status,
+        adminId,
+        typeof admin_note === 'string' ? admin_note : undefined
+      );
       res.status(200).json({ success: true, message: 'Xử lý yêu cầu rút tiền thành công', data: payout });
     } catch (error: any) {
       console.error('Error in updatePayoutStatus:', error);
       res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
+    }
+  },
+
+  async getCommissionLogs(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const result = await adminService.getCommissionLogs(req.query);
+      res.status(200).json({ success: true, ...result });
+    } catch (error: any) {
+      console.error('Error in getCommissionLogs:', error);
+      res.status(500).json({ success: false, error: error.message || 'Internal server error' });
     }
   },
 

@@ -2,6 +2,8 @@ import { prisma } from '../config/prisma';
 import { supabaseAdmin } from '../config/supabase';
 import { GradeLevel } from '@prisma/client';
 import { resolveTransactionLabel } from '../utils/transactionLabel.util';
+import { computePercentAmount, getPolicySettings } from '../services/systemConfig.service';
+import { platformCommissionService } from '../services/platformCommission.service';
 
 function mapGradeIdsToEnums(ids: any[]): GradeLevel[] {
   if (!Array.isArray(ids)) return [];
@@ -237,15 +239,26 @@ export const tutorRepository = {
     const booking = await (prisma as any).booking.findUnique({
       where: { booking_id: bookingId },
       include: {
-        course: { select: { tutor_id: true } }
+        course: { select: { tutor_id: true, title: true } },
+        student: { select: { user_id: true } }
       }
     });
     if (!booking) throw new Error('Không tìm thấy lượt đặt lớp này');
 
+    const policy = status === 'confirmed' ? await getPolicySettings() : null;
+    const totalAmount = Number(booking.total_amount || 0);
+    const platformFee =
+      status === 'confirmed' && policy
+        ? computePercentAmount(totalAmount, policy.platformFeePercent)
+        : Number(booking.platform_fee || 0);
+
     // Update booking status
     const updatedBooking = await (prisma as any).booking.update({
       where: { booking_id: bookingId },
-      data: { status }
+      data: {
+        status,
+        ...(status === 'confirmed' ? { platform_fee: platformFee } : {})
+      }
     });
 
     // If confirmed, make sure schedule is booked and update tutor wallet balance
@@ -264,7 +277,9 @@ export const tutorRepository = {
       });
 
       if (tutor) {
-        const netAmount = Number(booking.total_amount) * 0.9;
+        const netAmount = Math.max(0, totalAmount - platformFee);
+        const courseTitle = booking.course?.title || 'Khóa học';
+        const feePercent = policy?.platformFeePercent ?? 10;
 
         // Find or create wallet
         await (prisma as any).wallet.upsert({
@@ -273,7 +288,7 @@ export const tutorRepository = {
           update: { balance: { increment: netAmount } }
         });
 
-        // Insert mock transaction for learning payment
+        // Insert transaction for learning payment
         await (prisma as any).transaction.create({
           data: {
             booking_id: bookingId,
@@ -281,10 +296,25 @@ export const tutorRepository = {
             amount: netAmount,
             category: 'course_earning',
             direction: 'credit',
+            description: `Nhận học phí khóa học: ${courseTitle} (đã khấu trừ ${feePercent}% phí nền tảng)`,
             status: 'success',
-            payment_method: 'wallet'
+            payment_method: 'wallet',
+            paid_at: new Date()
           }
         });
+
+        // Record platform commission log
+        if (platformFee > 0) {
+          await platformCommissionService.recordCourseCommission(prisma, {
+            bookingId,
+            sourceUserId: booking.student?.user_id || null,
+            courseTitle,
+            grossAmount: totalAmount,
+            commissionAmount: platformFee,
+            commissionRate: feePercent,
+            occurredAt: new Date(),
+          });
+        }
       }
     } else if (status === 'cancelled') {
       if (booking.schedule_id) {
@@ -344,22 +374,67 @@ export const tutorRepository = {
       where: { user_id: userId }
     });
 
-    // Get course enrollment transactions
-    const walletTransactions = await prisma.transaction.findMany({
-      where: { user_id: userId },
-      include: {
-        offline_class_payment: {
-          select: { type: true }
+    // Get course enrollment & wallet transactions
+    const [walletTransactions, payouts, completedRefundTickets] = await Promise.all([
+      prisma.transaction.findMany({
+        where: { user_id: userId },
+        include: {
+          offline_class_payment: {
+            select: { type: true }
+          },
+          booking: {
+            select: {
+              cancelled_reason: true,
+              course: { select: { title: true } }
+            }
+          }
+        },
+        orderBy: { created_at: 'desc' }
+      }),
+      prisma.payout.findMany({
+        where: { tutor_id: tutorId },
+        orderBy: { created_at: 'desc' }
+      }),
+      (prisma as any).refundTicket.findMany({
+        where: {
+          offline_class: { tutor_id: tutorId },
+          status: 'COMPLETED',
+          admin_note: { not: null }
+        },
+        select: {
+          admin_note: true,
+          processed_at: true,
+          tutor_refund_amount: true,
+          offline_class: { select: { class_offline_code: true } }
         }
-      },
-      orderBy: { created_at: 'desc' }
-    });
+      })
+    ]);
 
-    // Get payouts
-    const payouts = await prisma.payout.findMany({
-      where: { tutor_id: tutorId },
-      orderBy: { created_at: 'desc' }
-    });
+    const resolveFallbackAdminNote = (tx: any, category: string): string | null => {
+      if (tx.admin_note && String(tx.admin_note).trim()) {
+        return String(tx.admin_note).trim();
+      }
+      // Fallback cho dữ liệu lịch sử: thu hồi khóa học -> lấy cancelled_reason của booking
+      if ((category === 'clawback' || category === 'refund') && tx.booking?.cancelled_reason) {
+        return String(tx.booking.cancelled_reason).trim();
+      }
+      // Fallback cho dữ liệu lịch sử: hoàn phí lớp Offline 7 ngày -> khớp theo mã lớp trong mô tả hoặc số tiền + thời điểm
+      if (category === 'refund' && Array.isArray(completedRefundTickets) && completedRefundTickets.length > 0) {
+        const desc = String(tx.description || '');
+        const matched = completedRefundTickets.find((t: any) => {
+          const code = t.offline_class?.class_offline_code ? String(t.offline_class.class_offline_code).trim() : '';
+          if (code && desc.includes(code)) return true;
+          const sameAmount = Math.abs(Number(t.tutor_refund_amount || 0) - Number(tx.amount || 0)) < 1;
+          const tTime = t.processed_at ? new Date(t.processed_at).getTime() : 0;
+          const txTime = new Date(tx.paid_at || tx.created_at).getTime();
+          return sameAmount && tTime > 0 && Math.abs(tTime - txTime) <= 60_000;
+        });
+        if (matched?.admin_note && String(matched.admin_note).trim()) {
+          return String(matched.admin_note).trim();
+        }
+      }
+      return null;
+    };
 
     // Format transaction structure to align with UI expectations
     const formattedTransactions = [
@@ -376,6 +451,10 @@ export const tutorRepository = {
           zalopayCallbackData: tx.zalopay_callback_data
         });
         const isExpense = label.direction === 'debit';
+        const fallbackCourseTitle = tx.booking?.course?.title;
+        const resolvedDescription =
+          (tx.description && String(tx.description).trim()) ||
+          (fallbackCourseTitle ? `Nhận học phí khóa học: ${fallbackCourseTitle}` : 'Học phí nhận từ học sinh');
         return {
           transaction_id: tx.transaction_id,
           type: (isExpense ? 'expense' : 'earning') as any,
@@ -386,7 +465,8 @@ export const tutorRepository = {
           zalopay_order_id: tx.zalopay_order_id || null,
           zalopay_trans_id: tx.zalopay_trans_id || null,
           status: (tx.status === 'success' || tx.status === 'refunded') ? (tx.status as any) : tx.status === 'pending' ? ('pending' as const) : ('failed' as const),
-          description: tx.description || 'Học phí nhận từ học sinh',
+          description: resolvedDescription,
+          admin_note: resolveFallbackAdminNote(tx, label.category),
           paid_at: tx.paid_at || null,
           created_at: tx.created_at
         };
@@ -402,6 +482,7 @@ export const tutorRepository = {
         zalopay_trans_id: null,
         status: po.status === 'completed' ? ('success' as const) : po.status === 'pending' ? ('pending' as const) : ('failed' as const),
         description: `Rút tiền về ${po.bank_name || 'Ngân hàng'} (${po.bank_account || ''})`,
+        admin_note: po.admin_note ? String(po.admin_note).trim() : null,
         paid_at: po.processed_at || null,
         created_at: po.created_at
       }))
