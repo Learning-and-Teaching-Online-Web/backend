@@ -3,6 +3,7 @@ import { courseRepository } from '../repositories/course.repository';
 import { userRepository } from '../repositories/user.repository';
 import { prisma } from '../config/prisma';
 import { computePercentAmount, getPolicySettings } from './systemConfig.service';
+import { resolveTransactionLabel } from '../utils/transactionLabel.util';
 
 export function computeEnrolledCourseProgress(
   b: any,
@@ -240,15 +241,31 @@ export const bookingService = {
     // 2. Fetch student transactions
     const transactions = await prisma.transaction.findMany({
       where: { user_id: userId },
+      include: {
+        offline_class_payment: {
+          select: { type: true }
+        }
+      },
       orderBy: { created_at: 'desc' }
     });
 
     const formattedTransactions = transactions.map((tx: any) => {
-      const desc = tx.description || '';
-      const isExpense = desc.toLowerCase().includes('thanh toán') || desc.toLowerCase().includes('khấu trừ') || desc.toLowerCase().includes('phí');
+      const label = resolveTransactionLabel({
+        category: tx.category,
+        direction: tx.direction,
+        description: tx.description,
+        status: tx.status,
+        payment_method: tx.payment_method,
+        booking_id: tx.booking_id,
+        userRole: 'student',
+        offlinePaymentType: tx.offline_class_payment?.type,
+        zalopayCallbackData: tx.zalopay_callback_data
+      });
       return {
         transaction_id: tx.transaction_id,
-        type: isExpense ? 'expense' : 'deposit',
+        type: label.direction === 'debit' ? 'expense' : 'deposit',
+        category: label.category,
+        direction: label.direction,
         amount: Number(tx.amount),
         payment_method: tx.payment_method || 'wallet',
         zalopay_order_id: tx.zalopay_order_id || null,
@@ -281,6 +298,8 @@ export const bookingService = {
         user_id: userId,
         amount: amount,
         payment_method: 'wallet',
+        category: 'wallet_deposit',
+        direction: 'credit',
         description: 'Nạp tiền vào ví học viên',
         status: 'success',
         paid_at: new Date()
@@ -388,6 +407,8 @@ export const bookingService = {
           booking_id: bookingId,
           amount: totalAmount,
           payment_method: 'wallet',
+          category: 'course_payment',
+          direction: 'debit',
           description: `Thanh toán học phí khóa học: ${booking.course.title}`,
           status: 'success',
           paid_at: new Date()
@@ -401,7 +422,9 @@ export const bookingService = {
           booking_id: bookingId,
           amount: tutorShare,
           payment_method: 'wallet',
-          description: `Nhận học phí khóa học: ${booking.course.title} (đã khấu trừ 10% phí nền tảng)`,
+          category: 'course_earning',
+          direction: 'credit',
+          description: `Nhận học phí khóa học: ${booking.course.title} (đã khấu trừ ${policy.platformFeePercent}% phí nền tảng)`,
           status: 'success',
           paid_at: new Date()
         }

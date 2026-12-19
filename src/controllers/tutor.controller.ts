@@ -245,6 +245,8 @@ export const tutorController = {
           user_id: userId,
           amount: numericAmount,
           payment_method: 'wallet',
+          category: 'wallet_deposit',
+          direction: 'credit',
           description: `Nạp tiền vào ví gia sư`,
           status: 'success',
           paid_at: new Date(),

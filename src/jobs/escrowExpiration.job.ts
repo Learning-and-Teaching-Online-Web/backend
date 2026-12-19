@@ -86,6 +86,8 @@ export async function repairOrphanedEscrowRefunds() {
               user_id: studentUserId,
               amount: refundAmt,
               payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
               description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp (tự động quét bù)`,
               status: 'success',
               paid_at: new Date()
@@ -181,6 +183,8 @@ export async function repairOrphanedEscrowRefunds() {
               user_id: tutorUserId,
               amount: refundAmt,
               payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
               description: `Hoàn tiền 100% phí nhận lớp escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Học viên từ chối/hủy nhận lớp (tự động quét bù)`,
               status: 'success',
               paid_at: new Date()

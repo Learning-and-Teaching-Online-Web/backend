@@ -2,6 +2,7 @@ import { prisma } from '../config/prisma';
 import { UserRole, UserStatus, VerificationStatus, CourseStatus, PayoutStatus, PaymentMethod, TransactionStatus } from '@prisma/client';
 import { sanitizeCourseLessonsForListing } from './course.repository';
 import { withUniqueStudentCodeRetry } from '../utils/studentCode.util';
+import { resolveTransactionLabel } from '../utils/transactionLabel.util';
 import { getPolicySettings } from '../services/systemConfig.service';
 import {
   aggregateFinancialAnalytics,
@@ -760,6 +761,11 @@ export const adminRepository = {
                 }
               }
             }
+          },
+          offline_class_payment: {
+            select: {
+              type: true
+            }
           }
         },
         orderBy: { created_at: 'desc' },
@@ -774,7 +780,22 @@ export const adminRepository = {
         const profile = t.user.admin_profile || t.user.student_profile || t.user.tutor_profile;
         t.user.full_name = profile?.full_name || '';
       }
-      return t;
+      const label = resolveTransactionLabel({
+        category: t.category,
+        direction: t.direction,
+        description: t.description,
+        status: t.status,
+        payment_method: t.payment_method,
+        booking_id: t.booking_id,
+        userRole: t.user?.role,
+        offlinePaymentType: t.offline_class_payment?.type,
+        zalopayCallbackData: t.zalopay_callback_data,
+      });
+      return {
+        ...t,
+        category: label.category,
+        direction: label.direction,
+      };
     });
 
     return { transactions: mappedTransactions, total };

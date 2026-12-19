@@ -196,6 +196,15 @@ export const paymentService = {
               title: true,
               type: true,
               status: true,
+              tutor: {
+                select: {
+                  user: {
+                    select: {
+                      status: true,
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -216,6 +225,17 @@ export const paymentService = {
 
       if (booking.status === 'cancelled') {
         throw new PaymentError('Đơn đăng ký đã bị hủy, không thể tiến hành thanh toán.', 400);
+      }
+
+      if (booking.status === 'refunded' || booking.payment_status === 'refunded') {
+        throw new PaymentError('Đơn đăng ký này đã được hoàn tiền, không thể thanh toán lại.', 400);
+      }
+
+      if (booking.course.tutor?.user?.status && booking.course.tutor.user.status !== 'active') {
+        throw new PaymentError(
+          'Tài khoản gia sư của khóa học này hiện đang bị khóa, tạm thời không thể thanh toán.',
+          400
+        );
       }
 
       if (booking.course.type === 'video') {
@@ -274,6 +294,8 @@ export const paymentService = {
         booking_id: bookingId,
         amount,
         payment_method: 'zalopay',
+        category: purpose === 'course_booking' ? 'course_payment' : 'wallet_deposit',
+        direction: purpose === 'course_booking' ? 'debit' : 'credit',
         description,
         status: 'pending',
         zalopay_order_id: appTransId,
@@ -473,8 +495,8 @@ export const paymentService = {
       const bookingClaim = await tx.booking.updateMany({
         where: {
           booking_id: bookingId,
-          payment_status: { not: 'paid' },
-          status: { not: 'cancelled' },
+          payment_status: { notIn: ['paid', 'refunded'] },
+          status: { notIn: ['cancelled', 'refunded'] },
         },
         data: {
           payment_status: 'paid',
@@ -505,6 +527,8 @@ export const paymentService = {
             booking_id: bookingId,
             amount,
             payment_method: 'wallet',
+            category: 'refund',
+            direction: 'credit',
             description: `Hoàn tiền tự động vào ví do đơn khóa học đã được xử lý trước đó (${existingTx.zalopay_order_id || ''})`,
             status: 'refunded',
             paid_at: new Date(),
@@ -552,6 +576,8 @@ export const paymentService = {
             booking_id: bookingId,
             amount: tutorShare,
             payment_method: 'wallet',
+            category: 'course_earning',
+            direction: 'credit',
             description: `Nhận học phí khóa học: ${resolvedCourseTitle} (đã khấu trừ ${platformFeePercent}% phí nền tảng)`,
             status: 'success',
             paid_at: new Date(),
