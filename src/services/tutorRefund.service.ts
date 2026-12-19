@@ -11,6 +11,7 @@
  * Booking cũ đã trả thẳng ~90% vào ví gia sư lúc thanh toán ➜ phần thu hồi được tính theo
  * đúng số tiền gia sư đã nhận của booking đó (không dùng % phí hiện tại). Ví gia sư có thể âm.
  */
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 
 export const REFUND_DESCRIPTION_PREFIX = 'Hoàn tiền khóa học';
@@ -60,7 +61,7 @@ export async function handleUserSuspended(userId: string): Promise<{ revokedToke
 // 2. Danh sách đơn bị ảnh hưởng
 // ---------------------------------------------------------------------------
 
-async function sumTransactions(where: any): Promise<number> {
+async function sumTransactions(where: Prisma.TransactionWhereInput): Promise<number> {
   const agg = await prisma.transaction.aggregate({ where, _sum: { amount: true } });
   return Number(agg._sum.amount ?? 0);
 }

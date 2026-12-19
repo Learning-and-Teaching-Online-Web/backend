@@ -209,9 +209,10 @@ export const adminController = {
     try {
       const data = await getAffectedBookings(req.params.tutorId as string);
       res.status(200).json({ success: true, data });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error in getTutorAffectedBookings:', error);
-      res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
+      const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+      res.status(400).json({ success: false, error: message });
     }
   },
 
@@ -230,9 +231,10 @@ export const adminController = {
         adminId: req.user?.id
       });
       res.status(200).json({ success: true, message: 'Hoàn tiền thành công', data: result });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error in refundBooking:', error);
-      res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
+      const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+      res.status(400).json({ success: false, error: message });
     }
   },
 

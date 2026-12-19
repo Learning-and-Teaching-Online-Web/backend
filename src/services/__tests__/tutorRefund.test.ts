@@ -11,11 +11,30 @@ const tx = {
 vi.mock('../../config/prisma', () => ({
   prisma: {
     $transaction: vi.fn(async (fn: any) => fn(tx)),
+    booking: { findUnique: vi.fn() },
     refreshToken: { deleteMany: vi.fn() },
     courseSchedule: { updateMany: vi.fn() },
     user: { findUnique: vi.fn() },
-    wallet: { updateMany: vi.fn() },
+    wallet: { findUnique: vi.fn(), updateMany: vi.fn() },
     payout: { create: vi.fn() }
+  }
+}));
+
+vi.mock('../../repositories/user.repository', () => ({
+  userRepository: { findById: vi.fn() }
+}));
+
+vi.mock('../../repositories/course.repository', () => ({
+  courseRepository: { findById: vi.fn() }
+}));
+
+vi.mock('../../repositories/booking.repository', () => ({
+  bookingRepository: {
+    findStudentProfileByUserId: vi.fn(),
+    createStudentProfile: vi.fn(),
+    findByStudentIdAndCourse: vi.fn(),
+    insert: vi.fn(),
+    markScheduleBooked: vi.fn()
   }
 }));
 
@@ -27,6 +46,10 @@ import {
   handleUserSuspended
 } from '../tutorRefund.service';
 import { tutorRepository } from '../../repositories/tutor.repository';
+import { bookingService } from '../booking.service';
+import { userRepository } from '../../repositories/user.repository';
+import { courseRepository } from '../../repositories/course.repository';
+import { bookingRepository } from '../../repositories/booking.repository';
 
 const BOOKING = {
   booking_id: 'b-1',
@@ -191,5 +214,57 @@ describe('tutorRepository.withdrawFunds khi bị khóa', () => {
     expect((tx.wallet as any).updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { user_id: 'tutor-user', balance: { gte: 100_000 } }
     }));
+  });
+});
+
+describe('bookingService chặn đăng ký & thanh toán khi đơn đã hoàn tiền hoặc gia sư bị khóa', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(userRepository.findById).mockResolvedValue({ user_id: 'stu-user', role: 'student' } as never);
+    vi.mocked(bookingRepository.findStudentProfileByUserId).mockResolvedValue({ student_id: 'stu-1' } as never);
+  });
+
+  it('createBooking chặn đăng ký khóa học của gia sư đang bị khóa (suspended)', async () => {
+    vi.mocked(courseRepository.findById).mockResolvedValue({
+      course_id: 'c-1',
+      status: 'published',
+      type: 'online',
+      price: 500_000,
+      tutor: { user: { status: 'suspended' } }
+    } as never);
+
+    await expect(bookingService.createBooking('stu-user', 'c-1'))
+      .rejects.toThrow('đang bị khóa');
+    expect(bookingRepository.insert).not.toHaveBeenCalled();
+  });
+
+  it('payBooking chặn thanh toán lại đơn đã ở trạng thái refunded', async () => {
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue({
+      booking_id: 'b-refunded',
+      student_id: 'stu-1',
+      status: 'refunded',
+      payment_status: 'refunded',
+      total_amount: 500_000,
+      course: { type: 'online', status: 'published', tutor: { user: { status: 'active' } } }
+    } as never);
+
+    await expect(bookingService.payBooking('stu-user', 'b-refunded'))
+      .rejects.toThrow('đã được hoàn tiền');
+    expect(prisma.wallet.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('payBooking chặn thanh toán đơn chờ trả tiền khi gia sư đã bị khóa (suspended)', async () => {
+    vi.mocked(prisma.booking.findUnique).mockResolvedValue({
+      booking_id: 'b-unpaid',
+      student_id: 'stu-1',
+      status: 'pending',
+      payment_status: 'unpaid',
+      total_amount: 500_000,
+      course: { type: 'online', status: 'published', tutor: { user: { status: 'suspended' } } }
+    } as never);
+
+    await expect(bookingService.payBooking('stu-user', 'b-unpaid'))
+      .rejects.toThrow('đang bị khóa');
+    expect(prisma.wallet.findUnique).not.toHaveBeenCalled();
   });
 });

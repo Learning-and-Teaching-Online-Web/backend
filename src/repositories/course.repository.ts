@@ -102,7 +102,8 @@ export const courseRepository = {
           include: {
             user: {
               select: {
-                email: true
+                email: true,
+                status: true
               }
             }
           }

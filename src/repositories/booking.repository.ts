@@ -95,7 +95,7 @@ export const bookingRepository = {
       where: {
         student_id: studentId,
         course_id: courseId,
-        status: { not: 'cancelled' }
+        status: { notIn: ['cancelled', 'refunded'] }
       },
       select: { booking_id: true }
     });
