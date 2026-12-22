@@ -239,13 +239,22 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
 
     const walletUpsert = vi.fn().mockResolvedValue({});
     const txCreate = vi.fn().mockResolvedValue({});
-    const bookingUpdate = vi.fn().mockResolvedValue({ booking_id: 'book-1', status: 'confirmed' });
+    const bookingUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const bookingFindUnique = vi.fn().mockResolvedValue({ booking_id: 'book-1', status: 'confirmed' });
 
     vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: unknown) => {
       const tx = {
-        wallet: { update: vi.fn().mockResolvedValue({}), upsert: walletUpsert },
+        wallet: {
+          update: vi.fn().mockResolvedValue({}),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          upsert: walletUpsert,
+        },
         transaction: { create: txCreate },
-        booking: { update: bookingUpdate },
+        booking: {
+          update: vi.fn().mockResolvedValue({ booking_id: 'book-1', status: 'confirmed' }),
+          updateMany: bookingUpdateMany,
+          findUnique: bookingFindUnique,
+        },
       };
       return (fn as (client: typeof tx) => Promise<unknown>)(tx);
     }) as typeof prisma.$transaction);
@@ -314,22 +323,29 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
         payments: [],
       },
     });
-    const ticketUpdateSpy = vi.spyOn(refundTicketModel, 'update').mockResolvedValue({ ticket_id: 'tkt-1', status: 'COMPLETED' });
-    vi.spyOn(offlineClassModel as unknown as { update: ReturnType<typeof vi.fn> }, 'update').mockResolvedValue({});
-    const walletUpsertSpy = vi.spyOn(prisma.wallet, 'upsert').mockResolvedValue({} as never);
-    const txCreateSpy = vi.spyOn(prisma.transaction, 'create').mockResolvedValue({} as never);
-    const commissionLogModel = (prisma as unknown as {
-      platformCommissionLog?: { updateMany: ReturnType<typeof vi.fn>; upsert: ReturnType<typeof vi.fn> };
-    }).platformCommissionLog;
-    if (commissionLogModel) {
-      vi.spyOn(commissionLogModel, 'updateMany').mockResolvedValue({ count: 0 } as never);
-      vi.spyOn(commissionLogModel, 'upsert').mockResolvedValue({} as never);
-    }
+    const ticketUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+    const walletUpsertSpy = vi.fn().mockResolvedValue({});
+    const txCreateSpy = vi.fn().mockResolvedValue({});
     vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: unknown) => {
-      if (typeof fn === 'function') {
-        return await (fn as (client: typeof prisma) => Promise<unknown>)(prisma);
-      }
-      return [{ ticket_id: 'tkt-1', status: 'COMPLETED' }];
+      const tx = {
+        refundTicket: {
+          updateMany: ticketUpdateManySpy,
+          findUnique: vi.fn().mockResolvedValue({ ticket_id: 'tkt-1', status: 'COMPLETED' }),
+        },
+        offlineClass: {
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        },
+        offlineClassPayment: {
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        },
+        wallet: { upsert: walletUpsertSpy },
+        transaction: { create: txCreateSpy },
+        platformCommissionLog: {
+          updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+          upsert: vi.fn().mockResolvedValue({}),
+        },
+      };
+      return (fn as (client: typeof tx) => Promise<unknown>)(tx);
     }) as typeof prisma.$transaction);
 
     const { res: processRes, jsonMock: processJson } = createMockResponse();
@@ -342,7 +358,7 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
       processRes,
     );
 
-    expect(ticketUpdateSpy).toHaveBeenCalledWith(
+    expect(ticketUpdateManySpy).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           student_penalty_amount: 250_000,

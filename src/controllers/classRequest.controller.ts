@@ -318,31 +318,38 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
         tutorUserId = approvedApp?.tutor?.user_id || null;
       }
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: tutorPayment.payment_id },
-        data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
-      });
-
       if (tutorUserId) {
-        await (prisma as any).wallet.upsert({
-          where: { user_id: tutorUserId },
-          update: { balance: { increment: refundAmt }, updated_at: new Date() },
-          create: { user_id: tutorUserId, balance: refundAmt, currency: 'VND' },
-        });
+        await (prisma as any).$transaction(async (tx: any) => {
+          const claimed = await tx.offlineClassPayment.updateMany({
+            where: { payment_id: tutorPayment.payment_id, status: 'PAID' },
+            data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+          });
+          if (claimed.count !== 1) return;
 
-        await (prisma as any).transaction.create({
-          data: {
-            user_id: tutorUserId,
-            amount: refundAmt,
-            payment_method: 'wallet',
-            category: 'refund',
-            direction: 'credit',
-            description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Học viên trễ hạn nộp học phí`,
-            status: 'success',
-            paid_at: new Date(),
-          },
+          await tx.wallet.upsert({
+            where: { user_id: tutorUserId },
+            update: { balance: { increment: refundAmt }, updated_at: new Date() },
+            create: { user_id: tutorUserId, balance: refundAmt, currency: 'VND' },
+          });
+
+          await tx.transaction.create({
+            data: {
+              user_id: tutorUserId,
+              amount: refundAmt,
+              payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
+              description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Học viên trễ hạn nộp học phí`,
+              status: 'success',
+              paid_at: new Date(),
+            },
+          });
         });
       } else {
+        await (prisma as any).offlineClassPayment.updateMany({
+          where: { payment_id: tutorPayment.payment_id, status: 'PAID' },
+          data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+        });
         console.error(`[resolveEscrowExpiration] Cannot resolve tutorUserId for refunding tutorPayment ${tutorPayment.payment_id}`);
       }
     } else if (tutorPayment) {
@@ -392,31 +399,38 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
         }
       }
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: studentPayment.payment_id },
-        data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
-      });
-
       if (studentUserId) {
-        await (prisma as any).wallet.upsert({
-          where: { user_id: studentUserId },
-          update: { balance: { increment: refundAmt }, updated_at: new Date() },
-          create: { user_id: studentUserId, balance: refundAmt, currency: 'VND' },
-        });
+        await (prisma as any).$transaction(async (tx: any) => {
+          const claimed = await tx.offlineClassPayment.updateMany({
+            where: { payment_id: studentPayment.payment_id, status: 'PAID' },
+            data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+          });
+          if (claimed.count !== 1) return;
 
-        await (prisma as any).transaction.create({
-          data: {
-            user_id: studentUserId,
-            amount: refundAmt,
-            payment_method: 'wallet',
-            category: 'refund',
-            direction: 'credit',
-            description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} ${faultPartyOverride === 'TUTOR' ? 'do Gia sư từ chối/hủy nhận lớp' : 'do Gia sư trễ hạn thanh toán phí nhận lớp'}`,
-            status: 'success',
-            paid_at: new Date(),
-          },
+          await tx.wallet.upsert({
+            where: { user_id: studentUserId },
+            update: { balance: { increment: refundAmt }, updated_at: new Date() },
+            create: { user_id: studentUserId, balance: refundAmt, currency: 'VND' },
+          });
+
+          await tx.transaction.create({
+            data: {
+              user_id: studentUserId,
+              amount: refundAmt,
+              payment_method: 'wallet',
+              category: 'refund',
+              direction: 'credit',
+              description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} ${faultPartyOverride === 'TUTOR' ? 'do Gia sư từ chối/hủy nhận lớp' : 'do Gia sư trễ hạn thanh toán phí nhận lớp'}`,
+              status: 'success',
+              paid_at: new Date(),
+            },
+          });
         });
       } else {
+        await (prisma as any).offlineClassPayment.updateMany({
+          where: { payment_id: studentPayment.payment_id, status: 'PAID' },
+          data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+        });
         console.error(`[resolveEscrowExpiration] Cannot resolve studentUserId for refunding studentPayment ${studentPayment.payment_id}`);
       }
     }
@@ -1657,35 +1671,70 @@ export const classRequestController = {
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
-          data: {
-            user_id: user.user_id,
-            amount: feeAmount,
-            payment_method: 'wallet',
-            category: 'offline_fee',
-            direction: 'debit',
-            description: `Phí nhận lớp escrow MS:${classRequest.class_code} — ${subjectName}`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: feeAmount }, updated_at: new Date() },
-        }),
-      ]);
+      try {
+        await (prisma as any).$transaction(async (tx: any) => {
+          const claimedPayment = await tx.offlineClassPayment.updateMany({
+            where: {
+              payment_id: paymentRecord.payment_id,
+              status: 'PENDING',
+            },
+            data: {
+              payer_user_id: user.user_id,
+              status: 'PAID',
+              paid_amount: feeAmount,
+              paid_at: new Date(),
+            },
+          });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: feeAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
-      });
+          if (claimedPayment.count !== 1) {
+            throw Object.assign(
+              new Error('Bạn đã hoàn tất đóng phí nhận lớp cho lớp học này rồi.'),
+              { statusCode: 400 },
+            );
+          }
+
+          const debitedWallet = await tx.wallet.updateMany({
+            where: {
+              user_id: user.user_id,
+              balance: { gte: feeAmount },
+            },
+            data: { balance: { decrement: feeAmount }, updated_at: new Date() },
+          });
+
+          if (debitedWallet.count !== 1) {
+            throw Object.assign(
+              new Error(`Số dư ví không đủ. Cần ${feeAmount.toLocaleString('vi-VN')} VNĐ.`),
+              { statusCode: 400, errorCode: 'insufficient_balance' },
+            );
+          }
+
+          const transaction = await tx.transaction.create({
+            data: {
+              user_id: user.user_id,
+              amount: feeAmount,
+              payment_method: 'wallet',
+              category: 'offline_fee',
+              direction: 'debit',
+              description: `Phí nhận lớp escrow MS:${classRequest.class_code} — ${subjectName}`,
+              status: 'success',
+              paid_at: new Date(),
+            },
+          });
+
+          await tx.offlineClassPayment.update({
+            where: { payment_id: paymentRecord.payment_id },
+            data: { transaction_id: transaction.transaction_id },
+          });
+        });
+      } catch (txErr: any) {
+        if (txErr?.statusCode === 400) {
+          return res.status(400).json({
+            ...(txErr.errorCode ? { error: txErr.errorCode } : {}),
+            message: txErr.message,
+          });
+        }
+        throw txErr;
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 
@@ -1860,35 +1909,70 @@ export const classRequestController = {
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
-          data: {
-            user_id: user.user_id,
-            amount: tuitionAmount,
-            payment_method: 'wallet',
-            category: 'offline_tuition',
-            direction: 'debit',
-            description: `Học phí tháng đầu escrow MS:${classRequest.class_code} — ${subjectName}`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: tuitionAmount }, updated_at: new Date() },
-        }),
-      ]);
+      try {
+        await (prisma as any).$transaction(async (tx: any) => {
+          const claimedPayment = await tx.offlineClassPayment.updateMany({
+            where: {
+              payment_id: paymentRecord.payment_id,
+              status: 'PENDING',
+            },
+            data: {
+              payer_user_id: user.user_id,
+              status: 'PAID',
+              paid_amount: tuitionAmount,
+              paid_at: new Date(),
+            },
+          });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: tuitionAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
-      });
+          if (claimedPayment.count !== 1) {
+            throw Object.assign(
+              new Error('Bạn đã hoàn tất nộp học phí tháng đầu giữ chỗ cho lớp học này rồi.'),
+              { statusCode: 400 },
+            );
+          }
+
+          const debitedWallet = await tx.wallet.updateMany({
+            where: {
+              user_id: user.user_id,
+              balance: { gte: tuitionAmount },
+            },
+            data: { balance: { decrement: tuitionAmount }, updated_at: new Date() },
+          });
+
+          if (debitedWallet.count !== 1) {
+            throw Object.assign(
+              new Error(`Số dư ví không đủ. Cần ${tuitionAmount.toLocaleString('vi-VN')} VNĐ.`),
+              { statusCode: 400, errorCode: 'insufficient_balance' },
+            );
+          }
+
+          const transaction = await tx.transaction.create({
+            data: {
+              user_id: user.user_id,
+              amount: tuitionAmount,
+              payment_method: 'wallet',
+              category: 'offline_tuition',
+              direction: 'debit',
+              description: `Học phí tháng đầu escrow MS:${classRequest.class_code} — ${subjectName}`,
+              status: 'success',
+              paid_at: new Date(),
+            },
+          });
+
+          await tx.offlineClassPayment.update({
+            where: { payment_id: paymentRecord.payment_id },
+            data: { transaction_id: transaction.transaction_id },
+          });
+        });
+      } catch (txErr: any) {
+        if (txErr?.statusCode === 400) {
+          return res.status(400).json({
+            ...(txErr.errorCode ? { error: txErr.errorCode } : {}),
+            message: txErr.message,
+          });
+        }
+        throw txErr;
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 

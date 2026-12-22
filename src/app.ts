@@ -3,6 +3,7 @@ import cors from "cors";
 import rootRouter from "./routes";
 import swaggerUi from "swagger-ui-express";
 import { swaggerDocument } from "./config/swagger";
+import { preventDuplicateMutation } from "./middlewares/preventDuplicateMutation.middleware";
 
 const app = express();
 
@@ -24,13 +25,13 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key', 'Idempotency-Key']
 }));
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
-app.use('/api', rootRouter);
+app.use('/api', preventDuplicateMutation, rootRouter);
 
 export default app;

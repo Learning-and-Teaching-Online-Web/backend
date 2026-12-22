@@ -444,24 +444,21 @@ export const adminRepository = {
   },
 
   async updateTutorVerificationStatus(tutorId: string, status: VerificationStatus, adminNote?: string) {
+    const trimmedNote = adminNote?.trim() || null;
     const profile = await prisma.tutorProfile.update({
       where: { tutor_id: tutorId },
       data: {
         verified_status: status,
-        admin_note: status === 'rejected' ? adminNote : null
+        admin_note: status === 'rejected' ? trimmedNote : null
       }
     });
 
-    // Automatically update pending certificates matching the profile status
+    // Automatically approve pending certificates when the tutor profile is approved.
+    // Profile rejection is decoupled from individual certificates so admin reviews certificates separately.
     if (status === 'approved') {
       await prisma.tutorCertificate.updateMany({
         where: { tutor_id: tutorId, status: 'pending' },
         data: { status: 'approved' }
-      });
-    } else if (status === 'rejected') {
-      await prisma.tutorCertificate.updateMany({
-        where: { tutor_id: tutorId, status: 'pending' },
-        data: { status: 'rejected', admin_note: adminNote }
       });
     }
 
@@ -858,42 +855,11 @@ export const adminRepository = {
         throw new Error('Yêu cầu rút tiền này đã được xử lý trước đó.');
       }
 
-      const tutor = await tx.tutorProfile.findUnique({
-        where: { tutor_id: payout.tutor_id }
-      });
-      if (!tutor) {
-        throw new Error('Không tìm thấy thông tin gia sư liên quan đến yêu cầu này.');
-      }
-
-      const wallet = await tx.wallet.findUnique({
-        where: { user_id: tutor.user_id }
-      });
-
-      // Nếu đang chờ duyệt thì số tiền đó phải đang nằm trong frozen_balance
-      if (!wallet || Number(wallet.frozen_balance) < Number(payout.amount)) {
-        throw new Error('Số dư chờ xử lý không hợp lệ hoặc đã bị thay đổi.');
-      }
-
-      if (status === 'completed') {
-        // Duyệt thành công: Trừ vĩnh viễn khỏi frozen_balance
-        await tx.wallet.update({
-          where: { user_id: tutor.user_id },
-          data: { frozen_balance: { decrement: payout.amount } }
-        });
-      } else if (status === 'failed') {
-        // Thất bại hoặc từ chối: Trả lại tiền vào balance từ frozen_balance
-        await tx.wallet.update({
-          where: { user_id: tutor.user_id },
-          data: { 
-            frozen_balance: { decrement: payout.amount },
-            balance: { increment: payout.amount }
-          }
-        });
-      }
-
       const trimmedNote = typeof adminNote === 'string' && adminNote.trim() ? adminNote.trim() : null;
-      const updatedPayout = await tx.payout.update({
-        where: { payout_id: payoutId },
+
+      // Atomic claim: prevents 2 concurrent clicks from processing/refunding the same payout twice
+      const claimed = await tx.payout.updateMany({
+        where: { payout_id: payoutId, status: 'pending' },
         data: {
           status,
           ...(trimmedNote !== null ? { admin_note: trimmedNote } : {}),
@@ -902,7 +868,43 @@ export const adminRepository = {
         }
       });
 
-      return updatedPayout;
+      if (claimed.count !== 1) {
+        throw new Error('Yêu cầu rút tiền này đã được xử lý trước đó.');
+      }
+
+      const tutor = await tx.tutorProfile.findUnique({
+        where: { tutor_id: payout.tutor_id }
+      });
+      if (!tutor) {
+        throw new Error('Không tìm thấy thông tin gia sư liên quan đến yêu cầu này.');
+      }
+
+      if (status === 'completed') {
+        // Duyệt thành công: Trừ vĩnh viễn khỏi frozen_balance có điều kiện
+        const updatedWallet = await tx.wallet.updateMany({
+          where: { user_id: tutor.user_id, frozen_balance: { gte: payout.amount } },
+          data: { frozen_balance: { decrement: payout.amount } }
+        });
+        if (updatedWallet.count !== 1) {
+          throw new Error('Số dư chờ xử lý không hợp lệ hoặc đã bị thay đổi.');
+        }
+      } else if (status === 'failed') {
+        // Thất bại hoặc từ chối: Trả lại tiền vào balance từ frozen_balance có điều kiện
+        const updatedWallet = await tx.wallet.updateMany({
+          where: { user_id: tutor.user_id, frozen_balance: { gte: payout.amount } },
+          data: {
+            frozen_balance: { decrement: payout.amount },
+            balance: { increment: payout.amount }
+          }
+        });
+        if (updatedWallet.count !== 1) {
+          throw new Error('Số dư chờ xử lý không hợp lệ hoặc đã bị thay đổi.');
+        }
+      }
+
+      return await tx.payout.findUnique({
+        where: { payout_id: payoutId }
+      });
     });
   },
 

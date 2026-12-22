@@ -234,99 +234,110 @@ export const tutorRepository = {
     });
   },
 
-  // Update a student booking status and optionally lock schedule
+  // Update a student booking status and optionally lock schedule (atomic against double-click)
   async updateBookingStatus(bookingId: string, status: 'confirmed' | 'cancelled' | any) {
-    const booking = await (prisma as any).booking.findUnique({
-      where: { booking_id: bookingId },
-      include: {
-        course: { select: { tutor_id: true, title: true } },
-        student: { select: { user_id: true } }
-      }
-    });
-    if (!booking) throw new Error('Không tìm thấy lượt đặt lớp này');
-
     const policy = status === 'confirmed' ? await getPolicySettings() : null;
-    const totalAmount = Number(booking.total_amount || 0);
-    const platformFee =
-      status === 'confirmed' && policy
-        ? computePercentAmount(totalAmount, policy.platformFeePercent)
-        : Number(booking.platform_fee || 0);
 
-    // Update booking status
-    const updatedBooking = await (prisma as any).booking.update({
-      where: { booking_id: bookingId },
-      data: {
-        status,
-        ...(status === 'confirmed' ? { platform_fee: platformFee } : {})
-      }
-    });
+    return await (prisma as any).$transaction(async (tx: any) => {
+      const booking = await tx.booking.findUnique({
+        where: { booking_id: bookingId },
+        include: {
+          course: { select: { tutor_id: true, title: true } },
+          student: { select: { user_id: true } }
+        }
+      });
+      if (!booking) throw new Error('Không tìm thấy lượt đặt lớp này');
 
-    // If confirmed, make sure schedule is booked and update tutor wallet balance
-    if (status === 'confirmed') {
-      if (booking.schedule_id) {
-        await (prisma as any).courseSchedule.update({
-          where: { schedule_id: booking.schedule_id },
-          data: { booked_count: { increment: 1 } }
-        });
-      }
+      const totalAmount = Number(booking.total_amount || 0);
+      const platformFee =
+        status === 'confirmed' && policy
+          ? computePercentAmount(totalAmount, policy.platformFeePercent)
+          : Number(booking.platform_fee || 0);
 
-      // Credit wallet of tutor (fetch tutor user_id first)
-      const tutor = await (prisma as any).tutorProfile.findUnique({
-        where: { tutor_id: booking.course.tutor_id },
-        select: { user_id: true }
+      const allowedSourceStatuses =
+        status === 'confirmed' ? ['pending'] : ['pending', 'confirmed'];
+
+      const claimed = await tx.booking.updateMany({
+        where: {
+          booking_id: bookingId,
+          status: { in: allowedSourceStatuses }
+        },
+        data: {
+          status,
+          ...(status === 'confirmed' ? { platform_fee: platformFee } : {}),
+          updated_at: new Date()
+        }
       });
 
-      if (tutor) {
-        const netAmount = Math.max(0, totalAmount - platformFee);
-        const courseTitle = booking.course?.title || 'Khóa học';
-        const feePercent = policy?.platformFeePercent ?? 10;
+      if (claimed.count !== 1) {
+        throw new Error('Yêu cầu đặt lớp này đã được xử lý trước đó.');
+      }
 
-        // Find or create wallet
-        await (prisma as any).wallet.upsert({
-          where: { user_id: tutor.user_id },
-          create: { user_id: tutor.user_id, balance: netAmount },
-          update: { balance: { increment: netAmount } }
+      // If confirmed, lock schedule and credit tutor wallet once
+      if (status === 'confirmed') {
+        if (booking.schedule_id) {
+          await tx.courseSchedule.update({
+            where: { schedule_id: booking.schedule_id },
+            data: { booked_count: { increment: 1 } }
+          });
+        }
+
+        const tutor = await tx.tutorProfile.findUnique({
+          where: { tutor_id: booking.course.tutor_id },
+          select: { user_id: true }
         });
 
-        // Insert transaction for learning payment
-        await (prisma as any).transaction.create({
-          data: {
-            booking_id: bookingId,
-            user_id: tutor.user_id,
-            amount: netAmount,
-            category: 'course_earning',
-            direction: 'credit',
-            description: `Nhận học phí khóa học: ${courseTitle} (đã khấu trừ ${feePercent}% phí nền tảng)`,
-            status: 'success',
-            payment_method: 'wallet',
-            paid_at: new Date()
+        if (tutor) {
+          const netAmount = Math.max(0, totalAmount - platformFee);
+          const courseTitle = booking.course?.title || 'Khóa học';
+          const feePercent = policy?.platformFeePercent ?? 10;
+
+          await tx.wallet.upsert({
+            where: { user_id: tutor.user_id },
+            create: { user_id: tutor.user_id, balance: netAmount },
+            update: { balance: { increment: netAmount } }
+          });
+
+          await tx.transaction.create({
+            data: {
+              booking_id: bookingId,
+              user_id: tutor.user_id,
+              amount: netAmount,
+              category: 'course_earning',
+              direction: 'credit',
+              description: `Nhận học phí khóa học: ${courseTitle} (đã khấu trừ ${feePercent}% phí nền tảng)`,
+              status: 'success',
+              payment_method: 'wallet',
+              paid_at: new Date()
+            }
+          });
+
+          // Record platform commission log inside the same atomic transaction
+          if (platformFee > 0) {
+            await platformCommissionService.recordCourseCommission(tx, {
+              bookingId,
+              sourceUserId: booking.student?.user_id || null,
+              courseTitle,
+              grossAmount: totalAmount,
+              commissionAmount: platformFee,
+              commissionRate: feePercent,
+              occurredAt: new Date(),
+            });
           }
-        });
-
-        // Record platform commission log
-        if (platformFee > 0) {
-          await platformCommissionService.recordCourseCommission(prisma, {
-            bookingId,
-            sourceUserId: booking.student?.user_id || null,
-            courseTitle,
-            grossAmount: totalAmount,
-            commissionAmount: platformFee,
-            commissionRate: feePercent,
-            occurredAt: new Date(),
+        }
+      } else if (status === 'cancelled') {
+        if (booking.schedule_id && booking.status === 'confirmed') {
+          await tx.courseSchedule.update({
+            where: { schedule_id: booking.schedule_id },
+            data: { booked_count: { decrement: 1 } }
           });
         }
       }
-    } else if (status === 'cancelled') {
-      if (booking.schedule_id) {
-        await (prisma as any).courseSchedule.update({
-          where: { schedule_id: booking.schedule_id },
-          data: { booked_count: { decrement: 1 } }
-        });
-      }
-    }
 
-
-    return updatedBooking;
+      return await tx.booking.findUnique({
+        where: { booking_id: bookingId }
+      });
+    });
   },
 
   // Fetch reviews left for this tutor
@@ -593,6 +604,7 @@ export const tutorRepository = {
     min_salary_requirement?: string;
     experience_years?: number;
     teaching_mode?: any;
+    skipResubmit?: boolean;
   }) {
     const tutor = await this.getMyProfile(userId);
 
@@ -633,7 +645,7 @@ export const tutorRepository = {
       updatePayload.teaching_mode = data.teaching_mode || (data as any).teachingMode;
     }
 
-    if (tutor.verified_status === 'rejected') {
+    if (tutor.verified_status === 'rejected' && !data.skipResubmit) {
       updatePayload.verified_status = 'pending';
       updatePayload.admin_note = null;
     }

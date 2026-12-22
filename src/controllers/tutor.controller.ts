@@ -232,25 +232,28 @@ export const tutorController = {
         return;
       }
 
-      // Upsert wallet
-      const wallet = await (prisma as any).wallet.upsert({
-        where: { user_id: userId },
-        create: { user_id: userId, balance: numericAmount, currency: 'VND' },
-        update: { balance: { increment: numericAmount }, updated_at: new Date() },
-      });
+      // Upsert wallet + ghi nhận transaction trong cùng 1 transaction nguyên tử
+      const wallet = await (prisma as any).$transaction(async (tx: any) => {
+        const updatedWallet = await tx.wallet.upsert({
+          where: { user_id: userId },
+          create: { user_id: userId, balance: numericAmount, currency: 'VND' },
+          update: { balance: { increment: numericAmount }, updated_at: new Date() },
+        });
 
-      // Tạo transaction record để theo dõi
-      await (prisma as any).transaction.create({
-        data: {
-          user_id: userId,
-          amount: numericAmount,
-          payment_method: 'wallet',
-          category: 'wallet_deposit',
-          direction: 'credit',
-          description: `Nạp tiền vào ví gia sư`,
-          status: 'success',
-          paid_at: new Date(),
-        },
+        await tx.transaction.create({
+          data: {
+            user_id: userId,
+            amount: numericAmount,
+            payment_method: 'wallet',
+            category: 'wallet_deposit',
+            direction: 'credit',
+            description: `Nạp tiền vào ví gia sư`,
+            status: 'success',
+            paid_at: new Date(),
+          },
+        });
+
+        return updatedWallet;
       });
 
       res.status(200).json({
