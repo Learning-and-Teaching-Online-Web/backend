@@ -86,17 +86,42 @@ export const optionalAuth = async (req: Request, _res: Response, next: NextFunct
 };
 
 export const requireRole = (...roles: string[]) => {
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const authReq = req as AuthenticatedRequest;
     if (!authReq.user) {
       res.status(401).json({ success: false, error: 'Unauthorized: User not authenticated' });
       return;
     }
 
-    const userRole = authReq.user.role || authReq.user.user_metadata?.role;
-    if (!userRole || !roles.includes(userRole)) {
+    const tokenRole = authReq.user.role || authReq.user.user_metadata?.role;
+    if (!tokenRole || !roles.includes(tokenRole)) {
       res.status(403).json({ success: false, error: 'Forbidden: Insufficient permissions' });
       return;
+    }
+
+    // BUG-002: Đối chiếu role & trạng thái tài khoản trực tiếp với DB cho route nhạy cảm (đặc biệt admin)
+    const userId = authReq.user.user_id || authReq.user.userId || authReq.user.id;
+    if (roles.includes('admin') && userId) {
+      try {
+        const dbUser = await prisma.user.findUnique({
+          where: { user_id: userId },
+          select: { role: true, status: true }
+        });
+
+        if (!dbUser || dbUser.status === 'suspended' || !roles.includes(dbUser.role)) {
+          res.status(403).json({ success: false, error: 'Forbidden: Insufficient permissions' });
+          return;
+        }
+
+        authReq.user.role = dbUser.role;
+        if (authReq.user.user_metadata) {
+          authReq.user.user_metadata.role = dbUser.role;
+        }
+      } catch (err) {
+        console.error('Error verifying user role against DB:', err);
+        res.status(500).json({ success: false, error: 'Internal server error while verifying permissions' });
+        return;
+      }
     }
 
     next();

@@ -218,8 +218,21 @@ export const tutorController = {
         return;
       }
 
-      if (numericAmount > 100_000_000) {
-        res.status(400).json({ success: false, error: 'Số tiền nạp tối đa là 100,000,000 VNĐ mỗi lần' });
+      // BUG-005: Giới hạn nạp tối đa 50.000.000 VNĐ/lần và tổng số dư không vượt 99.000.000 VNĐ
+      const MAX_DEPOSIT_PER_TX = 50_000_000;
+      const MAX_WALLET_BALANCE = 99_000_000;
+      if (numericAmount > MAX_DEPOSIT_PER_TX) {
+        res.status(400).json({ success: false, error: 'Số tiền nạp tối đa là 50.000.000 VNĐ mỗi lần' });
+        return;
+      }
+
+      const existingWallet = await (prisma as any).wallet.findUnique({ where: { user_id: userId } });
+      const currentBalance = existingWallet ? Number(existingWallet.balance) : 0;
+      if (currentBalance + numericAmount > MAX_WALLET_BALANCE) {
+        res.status(400).json({
+          success: false,
+          error: `Tổng số dư ví sau khi nạp không được vượt quá ${MAX_WALLET_BALANCE.toLocaleString('vi-VN')} VNĐ`,
+        });
         return;
       }
 
@@ -230,13 +243,13 @@ export const tutorController = {
         update: { balance: { increment: numericAmount }, updated_at: new Date() },
       });
 
-      // Tạo transaction record để theo dõi
+      // Tạo transaction record để theo dõi (BUG-008: ví giả lập trong phạm vi đồ án)
       await (prisma as any).transaction.create({
         data: {
           user_id: userId,
           amount: numericAmount,
           payment_method: 'mock',
-          description: `Nạp tiền thủ công vào ví`,
+          description: `Nạp tiền giả lập vào ví gia sư`,
           status: 'success',
           paid_at: new Date(),
         },
@@ -244,10 +257,12 @@ export const tutorController = {
 
       res.status(200).json({
         success: true,
-        message: `Nạp ${numericAmount.toLocaleString('vi-VN')} VNĐ vào ví thành công!`,
+        message: `Nạp ${numericAmount.toLocaleString('vi-VN')} VNĐ vào ví thành công! (chế độ ví giả lập)`,
         data: {
           new_balance: Number(wallet.balance),
           amount_deposited: numericAmount,
+          is_mock: true,
+          payment_mode: 'mock_demo',
         },
       });
     } catch (error: any) {
@@ -284,7 +299,8 @@ export const tutorController = {
       res.status(200).json({ success: true, message: 'Cập nhật hồ sơ thành công', data });
     } catch (error: any) {
       console.error('Error in updateMyProfile controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 400;
+      res.status(status).json({ success: false, error: error.message || error });
     }
   },
 
@@ -308,7 +324,8 @@ export const tutorController = {
       res.status(201).json({ success: true, message: 'Gửi chứng chỉ mới thành công', data });
     } catch (error: any) {
       console.error('Error in addCertificate controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 400;
+      res.status(status).json({ success: false, error: error.message || error });
     }
   },
 

@@ -1,4 +1,13 @@
+import crypto from 'crypto';
 import { prisma } from '../config/prisma';
+
+/** Chuẩn hóa số điện thoại VN để phát hiện trùng giữa các tài khoản (+84 / 84 -> 0, bỏ khoảng trắng/dấu gạch). */
+export function normalizeVietnamesePhone(raw: string): string {
+  const digits = String(raw || '').replace(/[^\d+]/g, '');
+  if (digits.startsWith('+84')) return `0${digits.slice(3)}`;
+  if (digits.startsWith('84') && digits.length >= 11) return `0${digits.slice(2)}`;
+  return digits.replace(/\+/g, '');
+}
 import { supabaseAdmin } from '../config/supabase';
 import { GradeLevel } from '@prisma/client';
 
@@ -490,7 +499,28 @@ export const tutorRepository = {
     if (data.fullName !== undefined || (data as any).full_name !== undefined) {
       updatePayload.full_name = data.fullName || (data as any).full_name;
     }
-    if (data.phone !== undefined) updatePayload.phone = data.phone;
+    if (data.phone !== undefined) {
+      const rawPhone = String(data.phone || '').trim();
+      if (rawPhone) {
+        const normalizedPhone = normalizeVietnamesePhone(rawPhone);
+        const otherProfiles = await prisma.tutorProfile.findMany({
+          where: {
+            user_id: { not: userId },
+            phone: { not: null }
+          },
+          select: { tutor_id: true, phone: true }
+        });
+        const duplicatePhone = otherProfiles.find(
+          (p) => p.phone && normalizeVietnamesePhone(p.phone) === normalizedPhone
+        );
+        if (duplicatePhone) {
+          const err: any = new Error('Số điện thoại này đã được đăng ký cho một hồ sơ gia sư khác trong hệ thống.');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+      updatePayload.phone = rawPhone || null;
+    }
     if (data.avatarUrl !== undefined || (data as any).avatar_url !== undefined) {
       updatePayload.avatar_url = data.avatarUrl || (data as any).avatar_url;
     }
@@ -606,9 +636,26 @@ export const tutorRepository = {
         }
 
         const buffer = Buffer.from(base64Data, 'base64');
+        const fileHash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 24);
+        const hashTag = `sha256_${fileHash}`;
+
+        // Chặn 2 tài khoản gia sư khác nhau nộp cùng tệp bằng cấp/chứng chỉ
+        const duplicateByHash = await prisma.tutorCertificate.findFirst({
+          where: {
+            tutor_id: { not: tutorId },
+            file_url: { contains: hashTag }
+          },
+          select: { tutor_id: true }
+        });
+        if (duplicateByHash) {
+          const dupErr: any = new Error('Tệp bằng cấp/chứng chỉ này đã được nộp bởi một tài khoản gia sư khác trong hệ thống.');
+          dupErr.statusCode = 409;
+          throw dupErr;
+        }
+
         const rawFileName = data.file_name || `cert_${Date.now()}.pdf`;
         const cleanFileName = rawFileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storagePath = `${tutorId}/${Date.now()}_${cleanFileName}`;
+        const storagePath = `${tutorId}/${Date.now()}_${hashTag}_${cleanFileName}`;
 
         const { error: uploadError } = await supabaseAdmin.storage
           .from('certificates')
@@ -628,6 +675,9 @@ export const tutorRepository = {
 
         finalFileUrl = urlData.publicUrl;
       } catch (err: any) {
+        if (err?.statusCode === 409) {
+          throw err;
+        }
         console.error('Supabase storage process error:', err);
         throw new Error(err.message || 'Lỗi xử lý file chứng chỉ');
       }
@@ -635,6 +685,20 @@ export const tutorRepository = {
 
     if (!finalFileUrl) {
       throw new Error('Vui lòng chọn tệp chứng chỉ để tải lên.');
+    }
+
+    // Chặn trùng file_url chứng chỉ giữa 2 tài khoản gia sư khác nhau
+    const duplicateByUrl = await prisma.tutorCertificate.findFirst({
+      where: {
+        tutor_id: { not: tutorId },
+        file_url: finalFileUrl
+      },
+      select: { tutor_id: true }
+    });
+    if (duplicateByUrl) {
+      const dupErr: any = new Error('Tệp bằng cấp/chứng chỉ này đã được nộp bởi một tài khoản gia sư khác trong hệ thống.');
+      dupErr.statusCode = 409;
+      throw dupErr;
     }
 
     const cert = await prisma.tutorCertificate.create({

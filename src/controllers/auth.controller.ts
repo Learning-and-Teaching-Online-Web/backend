@@ -89,7 +89,8 @@ export const authController = {
           google_signup: 'true',
           email: result.email,
           fullName: result.fullName,
-          googleId: result.googleId || ''
+          googleId: result.googleId || '',
+          signupToken: result.signupToken || ''
         }).toString();
         res.redirect(`${env.frontendUrl}/auth?${queryParams}`);
       } else {
@@ -114,7 +115,8 @@ export const authController = {
       res.status(201).json({ success: true, message: 'Đăng ký bằng tài khoản Google thành công', data: result });
     } catch (error: any) {
       console.error('Error in completeGoogleSignup:', error);
-      res.status(400).json({ success: false, error: error.message || 'Hoàn tất đăng ký Google thất bại' });
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 400;
+      res.status(status).json({ success: false, error: error.message || 'Hoàn tất đăng ký Google thất bại' });
     }
   },
 

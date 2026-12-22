@@ -77,13 +77,18 @@ export const bookingController = {
         return;
       }
 
-      if (numericAmount > 100_000_000) {
-        res.status(400).json({ success: false, error: 'Số tiền nạp tối đa là 100.000.000 VNĐ' });
+      // BUG-005: Giới hạn nạp mỗi lần tối đa 50.000.000 VNĐ (an toàn dưới ngưỡng cột tiền DB)
+      if (numericAmount > 50_000_000) {
+        res.status(400).json({ success: false, error: 'Số tiền nạp tối đa là 50.000.000 VNĐ mỗi lần' });
         return;
       }
 
       const data = await bookingService.depositStudentWallet(userId, numericAmount);
-      res.status(200).json({ success: true, message: `Nạp ${numericAmount.toLocaleString('vi-VN')} VNĐ thành công`, data });
+      res.status(200).json({
+        success: true,
+        message: `Nạp ${numericAmount.toLocaleString('vi-VN')} VNĐ thành công (chế độ ví giả lập)`,
+        data: { ...data, is_mock: true, payment_mode: 'mock_demo' }
+      });
     } catch (error: any) {
       console.error('Error in depositStudentWallet controller:', error);
       res.status(400).json({ success: false, error: error.message || error });

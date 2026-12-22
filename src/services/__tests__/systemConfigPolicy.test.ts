@@ -309,11 +309,23 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
         payments: [],
       },
     });
-    const ticketUpdateSpy = vi.spyOn(refundTicketModel, 'update').mockReturnValue('ticket-update-op');
-    vi.spyOn(offlineClassModel as unknown as { update: ReturnType<typeof vi.fn> }, 'update').mockReturnValue('class-update-op');
-    const walletUpsertSpy = vi.spyOn(prisma.wallet, 'upsert').mockReturnValue('wallet-op' as never);
-    vi.spyOn(prisma.transaction, 'create').mockReturnValue('tx-op' as never);
-    vi.spyOn(prisma, '$transaction').mockResolvedValue([{ ticket_id: 'tkt-1', status: 'COMPLETED' }] as never);
+    const ticketUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
+    const walletUpsertSpy = vi.fn().mockResolvedValue({});
+    vi.spyOn(prisma, '$transaction').mockImplementation((async (cb: any) => {
+      if (typeof cb === 'function') {
+        return cb({
+          refundTicket: {
+            updateMany: ticketUpdateManySpy,
+            findUnique: vi.fn().mockResolvedValue({ ticket_id: 'tkt-1', status: 'COMPLETED' }),
+          },
+          offlineClass: { update: vi.fn().mockResolvedValue({}) },
+          offlineClassPayment: { update: vi.fn().mockResolvedValue({}) },
+          wallet: { upsert: walletUpsertSpy },
+          transaction: { create: vi.fn().mockResolvedValue({}) },
+        });
+      }
+      return [{ ticket_id: 'tkt-1', status: 'COMPLETED' }];
+    }) as never);
 
     const { res: processRes, jsonMock: processJson } = createMockResponse();
     await refundTicketController.adminProcessTicket(
@@ -325,8 +337,12 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
       processRes,
     );
 
-    expect(ticketUpdateSpy).toHaveBeenCalledWith(
+    expect(ticketUpdateManySpy).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: expect.objectContaining({
+          ticket_id: 'tkt-1',
+          status: { in: ['PENDING', 'APPROVED'] },
+        }),
         data: expect.objectContaining({
           student_penalty_amount: 250_000,
           student_refund_amount: 750_000,

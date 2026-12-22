@@ -244,22 +244,57 @@ export const authService = {
         refresh_token: refreshToken
       };
     } else {
+      const signupToken = jwtUtil.generateGoogleSignupToken({
+        email,
+        fullName,
+        googleId
+      });
       return {
         isNewUser: true,
         email,
         fullName,
-        googleId
+        googleId,
+        signupToken
       };
     }
   },
 
-  // Hoàn tất đăng ký Google khi chọn role
-  async completeGoogleSignup(data: { email: string; fullName: string; role: 'student' | 'tutor'; googleId?: string }) {
-    const { email, fullName, role, googleId } = data;
+  // Hoàn tất đăng ký Google khi chọn role (BUG-001: bắt buộc vé tạm từ Google callback & chỉ cho phép student/tutor)
+  async completeGoogleSignup(data: {
+    signupToken?: string;
+    email?: string;
+    fullName?: string;
+    role?: string;
+    googleId?: string;
+  }) {
+    const { signupToken, role } = data;
 
-    if (!email || !fullName || !role) {
-      throw new Error('Thông tin đăng ký Google chưa đầy đủ');
+    if (!signupToken || typeof signupToken !== 'string') {
+      const err: any = new Error('Thiếu vé xác thực từ phiên đăng nhập Google');
+      err.statusCode = 401;
+      throw err;
     }
+
+    let verifiedGoogle;
+    try {
+      verifiedGoogle = jwtUtil.verifyGoogleSignupToken(signupToken);
+    } catch {
+      const err: any = new Error('Vé xác thực Google không hợp lệ hoặc đã hết hạn');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    const ALLOWED_GOOGLE_ROLES = ['student', 'tutor'] as const;
+    if (!role || !ALLOWED_GOOGLE_ROLES.includes(role as (typeof ALLOWED_GOOGLE_ROLES)[number])) {
+      const err: any = new Error('Vai trò không hợp lệ. Chỉ cho phép đăng ký với vai trò student hoặc tutor');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const email = verifiedGoogle.email;
+    const fullName = (data.fullName && data.fullName.trim()) || verifiedGoogle.fullName;
+    const googleId = verifiedGoogle.googleId;
+    const safeRole = role as 'student' | 'tutor';
 
     const existingUser = await userRepository.findByEmail(email);
     if (existingUser) {
@@ -269,7 +304,7 @@ export const authService = {
     const user: any = await userRepository.createUser({
       email,
       full_name: fullName,
-      role: role || 'student',
+      role: safeRole,
       social_provider: 'google',
       social_id: googleId || undefined
     });

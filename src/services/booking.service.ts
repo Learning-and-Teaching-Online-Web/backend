@@ -262,8 +262,15 @@ export const bookingService = {
     };
   },
 
-  // Mock deposit for student wallet
+  // Mock deposit for student wallet (BUG-005: kiểm tra tổng số dư sau nạp; BUG-008: chế độ ví giả lập đồ án)
   async depositStudentWallet(userId: string, amount: number) {
+    const MAX_WALLET_BALANCE = 99_000_000;
+    const existingWallet = await prisma.wallet.findUnique({ where: { user_id: userId } });
+    const currentBalance = existingWallet ? Number(existingWallet.balance) : 0;
+    if (currentBalance + amount > MAX_WALLET_BALANCE) {
+      throw new Error(`Tổng số dư ví sau khi nạp không được vượt quá ${MAX_WALLET_BALANCE.toLocaleString('vi-VN')} VNĐ`);
+    }
+
     // 1. Upsert wallet
     const wallet = await prisma.wallet.upsert({
       where: { user_id: userId },

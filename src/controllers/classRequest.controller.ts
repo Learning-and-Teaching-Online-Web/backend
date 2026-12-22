@@ -1588,34 +1588,79 @@ export const classRequestController = {
       }
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
+      const paidAt = new Date();
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
-          data: {
-            user_id: user.user_id,
-            amount: feeAmount,
-            payment_method: 'wallet',
-            description: `Phí nhận lớp escrow MS:${classRequest.class_code} — ${subjectName}`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: feeAmount }, updated_at: new Date() },
-        }),
-      ]);
+      // BUG-003: Gộp toàn bộ vào 1 interactive transaction nguyên tử (chống trừ ví 2 lần / âm ví)
+      try {
+        await (prisma as any).$transaction(async (tx: any) => {
+          // 1. Chỉ đánh dấu PAID nếu bản ghi vẫn đang PENDING (atomic lock)
+          const claimed = await tx.offlineClassPayment.updateMany({
+            where: {
+              payment_id: paymentRecord.payment_id,
+              status: 'PENDING',
+            },
+            data: {
+              payer_user_id: user.user_id,
+              status: 'PAID',
+              paid_amount: feeAmount,
+              paid_at: paidAt,
+            },
+          });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: feeAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
-      });
+          if (!claimed || claimed.count !== 1) {
+            const err: any = new Error('Phí nhận lớp đã được thanh toán hoặc đang được xử lý.');
+            err.code = 'ALREADY_PAID';
+            throw err;
+          }
+
+          // 2. Trừ ví có điều kiện balance >= feeAmount (chống race condition âm số dư)
+          const debited = await tx.wallet.updateMany({
+            where: {
+              user_id: user.user_id,
+              balance: { gte: feeAmount },
+            },
+            data: {
+              balance: { decrement: feeAmount },
+              updated_at: paidAt,
+            },
+          });
+
+          if (!debited || debited.count !== 1) {
+            const err: any = new Error('Số dư ví không đủ để thanh toán phí nhận lớp.');
+            err.code = 'INSUFFICIENT_BALANCE';
+            throw err;
+          }
+
+          // 3. Tạo bản ghi Transaction và gắn transaction_id trong cùng transaction
+          const transaction = await tx.transaction.create({
+            data: {
+              user_id: user.user_id,
+              amount: feeAmount,
+              payment_method: 'wallet',
+              description: `Phí nhận lớp escrow MS:${classRequest.class_code} — ${subjectName}`,
+              status: 'success',
+              paid_at: paidAt,
+            },
+          });
+
+          await tx.offlineClassPayment.update({
+            where: { payment_id: paymentRecord.payment_id },
+            data: { transaction_id: transaction.transaction_id },
+          });
+        });
+      } catch (txError: any) {
+        if (txError?.code === 'ALREADY_PAID') {
+          return res.status(400).json({ message: txError.message });
+        }
+        if (txError?.code === 'INSUFFICIENT_BALANCE') {
+          return res.status(400).json({
+            error: 'insufficient_balance',
+            message: `Số dư ví không đủ. Cần ${feeAmount.toLocaleString('vi-VN')} VNĐ.`,
+            fee_amount: feeAmount,
+          });
+        }
+        throw txError;
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 
@@ -1789,34 +1834,79 @@ export const classRequestController = {
       }
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
+      const paidAt = new Date();
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
-          data: {
-            user_id: user.user_id,
-            amount: tuitionAmount,
-            payment_method: 'wallet',
-            description: `Học phí tháng đầu escrow MS:${classRequest.class_code} — ${subjectName}`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: tuitionAmount }, updated_at: new Date() },
-        }),
-      ]);
+      // BUG-003: Gộp toàn bộ vào 1 interactive transaction nguyên tử (chống trừ ví 2 lần / âm ví)
+      try {
+        await (prisma as any).$transaction(async (tx: any) => {
+          // 1. Chỉ đánh dấu PAID nếu bản ghi vẫn đang PENDING (atomic conditional update)
+          const claimed = await tx.offlineClassPayment.updateMany({
+            where: {
+              payment_id: paymentRecord.payment_id,
+              status: 'PENDING',
+            },
+            data: {
+              payer_user_id: user.user_id,
+              status: 'PAID',
+              paid_amount: tuitionAmount,
+              paid_at: paidAt,
+            },
+          });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: tuitionAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
-      });
+          if (!claimed || claimed.count !== 1) {
+            const err: any = new Error('Học phí tháng đầu đã được thanh toán hoặc đang được xử lý.');
+            err.code = 'ALREADY_PAID';
+            throw err;
+          }
+
+          // 2. Trừ ví có điều kiện balance >= tuitionAmount (chống race condition âm số dư)
+          const debited = await tx.wallet.updateMany({
+            where: {
+              user_id: user.user_id,
+              balance: { gte: tuitionAmount },
+            },
+            data: {
+              balance: { decrement: tuitionAmount },
+              updated_at: paidAt,
+            },
+          });
+
+          if (!debited || debited.count !== 1) {
+            const err: any = new Error('Số dư ví không đủ để thanh toán học phí.');
+            err.code = 'INSUFFICIENT_BALANCE';
+            throw err;
+          }
+
+          // 3. Tạo bản ghi Transaction và gắn transaction_id trong cùng transaction
+          const transaction = await tx.transaction.create({
+            data: {
+              user_id: user.user_id,
+              amount: tuitionAmount,
+              payment_method: 'wallet',
+              description: `Học phí tháng đầu escrow MS:${classRequest.class_code} — ${subjectName}`,
+              status: 'success',
+              paid_at: paidAt,
+            },
+          });
+
+          await tx.offlineClassPayment.update({
+            where: { payment_id: paymentRecord.payment_id },
+            data: { transaction_id: transaction.transaction_id },
+          });
+        });
+      } catch (txError: any) {
+        if (txError?.code === 'ALREADY_PAID') {
+          return res.status(400).json({ message: txError.message });
+        }
+        if (txError?.code === 'INSUFFICIENT_BALANCE') {
+          return res.status(400).json({
+            error: 'insufficient_balance',
+            message: `Số dư ví không đủ. Cần ${tuitionAmount.toLocaleString('vi-VN')} VNĐ.`,
+            tuition_amount: tuitionAmount,
+          });
+        }
+        throw txError;
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 

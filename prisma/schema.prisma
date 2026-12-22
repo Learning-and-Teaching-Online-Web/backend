@@ -781,9 +781,9 @@ model Wallet {
   wallet_id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid // Khóa chính UUID của ví
   user_id   String @unique @db.Uuid // Khóa ngoại 1-1 với users.user_id (mỗi user chỉ có 1 ví duy nhất)
 
-  // 2. Balance & Currency
-  balance        Decimal @default(0) @db.Decimal(10, 2) // Số dư khả dụng hiện tại (VND) = tổng tiền - frozen_balance
-  frozen_balance Decimal @default(0) @db.Decimal(10, 2) // Số dư đang bị hold bởi Payout đang xử lý (pending/processing)
+  // 2. Balance & Currency (BUG-005: nâng từ Decimal(10,2) lên Decimal(14,2) tránh tràn số dư)
+  balance        Decimal @default(0) @db.Decimal(14, 2) // Số dư khả dụng hiện tại (VND) = tổng tiền - frozen_balance
+  frozen_balance Decimal @default(0) @db.Decimal(14, 2) // Số dư đang bị hold bởi Payout đang xử lý (pending/processing)
   currency       String  @default("VND") // Đơn vị tiền tệ
 
   // 3. Timestamps
@@ -1411,6 +1411,7 @@ enum ClassApplicationStatus {
 
 enum OfflineClassStatus {
   ACTIVE // Lớp đang hoạt động (chỉ được tạo ra khi cả Học viên và Gia sư đã đóng tiền giữ chỗ đầy đủ - xem OfflineClassPayment)
+  COMPLETED // Đã tất toán sau khi hết 7 ngày bảo hộ mà không có khiếu nại (BUG-006)
   CANCELLED // Lớp bị hủy do phát sinh sự cố trong 7 ngày đầu (xử lý qua RefundTicket)
 }
 

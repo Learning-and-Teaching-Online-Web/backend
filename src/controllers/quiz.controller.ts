@@ -118,6 +118,15 @@ export const quizController = {
 
   async simulateAttempt(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
+      // BUG-007: Khóa API giả lập điểm ở production và mặc định tắt trừ khi bật cờ dev rõ ràng
+      if (process.env.NODE_ENV === 'production' || process.env.ENABLE_QUIZ_SIMULATE !== 'true') {
+        res.status(403).json({
+          success: false,
+          error: 'API mô phỏng kết quả trắc nghiệm đã bị vô hiệu hóa.'
+        });
+        return;
+      }
+
       const userId = req.user?.id;
       const { courseId, quizTitle, score, totalPoints, isPassed } = req.body;
 
