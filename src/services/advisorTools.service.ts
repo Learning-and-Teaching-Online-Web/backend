@@ -15,6 +15,7 @@ import {
 import {
   PLACEMENT_FEE_PERCENT,
   REFUND_WINDOW_DAYS,
+  STUDENT_COMMISSION_PERCENT,
   STUDENT_FAULT_PENALTY_PERCENT,
   TUTOR_FAULT_PENALTY_PERCENT
 } from './advisorPolicy';
@@ -410,6 +411,7 @@ export function getRefundAdvice(
   const studentPenalty = policy.studentFaultPenaltyPercent ?? STUDENT_FAULT_PENALTY_PERCENT;
   const tutorPenalty = policy.tutorFaultPenaltyPercent ?? TUTOR_FAULT_PENALTY_PERCENT;
   const placementFee = policy.commissionRatePercent ?? PLACEMENT_FEE_PERCENT;
+  const studentCommission = policy.studentCommissionPercent ?? STUDENT_COMMISSION_PERCENT;
   const allowOnlineVideoRefund = Boolean(policy.allowOnlineVideoRefund);
 
   const onlineVideoRefundText = allowOnlineVideoRefund
@@ -419,7 +421,9 @@ export function getRefundAdvice(
     `Với lớp Offline, học viên hoặc gia sư được gửi yêu cầu hủy lớp và hoàn tiền trong ${refundDays} ngày kể từ ngày giao lớp; ` +
     `Admin xem xét và xác định bên có lỗi. Lỗi thuộc học viên: phạt ${studentPenalty}% học phí (hoàn ${100 - studentPenalty}%), ` +
     `gia sư được hoàn 100% phí nhận lớp (${placementFee}% học phí tháng đầu). ` +
-    `Lỗi thuộc gia sư: phạt ${tutorPenalty}% phí nhận lớp (hoàn ${100 - tutorPenalty}%), học viên được hoàn 100% học phí.`;
+    `Lỗi thuộc gia sư: phạt ${tutorPenalty}% phí nhận lớp (hoàn ${100 - tutorPenalty}%), học viên được hoàn 100% học phí. ` +
+    `Hết ${refundDays} ngày mà không có khiếu nại, học viên được hoàn ${100 - studentCommission}% học phí tháng đầu về ví; ` +
+    `nền tảng thu ${studentCommission}% từ học viên và ${placementFee}% từ gia sư, từ đó học viên trả học phí trực tiếp cho gia sư.`;
 
   if (courseType === 'offline') {
     return { refundable: true, applies_to: 'offline', message: offlineRule };

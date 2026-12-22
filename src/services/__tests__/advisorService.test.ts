@@ -452,13 +452,13 @@ describe('advisor.service — handleChat', () => {
         confidence: 'HIGH',
         missing_slots: []
       });
-      mockGenerate.mockResolvedValue('Bạn được gửi yêu cầu hủy lớp trong 7 ngày; lỗi học viên bị phạt 10% học phí.');
+      mockGenerate.mockResolvedValue('Bạn được gửi yêu cầu hủy lớp trong 7 ngày; lỗi học viên bị phạt 20% học phí.');
 
       const result = await handleChat({ message: 'hủy lớp thì mất bao nhiêu?' });
 
       const prompt = mockGenerate.mock.calls[0][0] as string;
       expect(prompt).toContain('7 ngày');
-      expect(prompt).toContain('phạt 10% học phí');
+      expect(prompt).toContain('phạt 20% học phí');
       expect(result.cards).toEqual([]);
       expect(result.meta.mode).toBe('policy');
       expect(result.reply).toContain('7 ngày');

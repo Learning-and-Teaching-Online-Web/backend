@@ -97,7 +97,7 @@ describe('groundingGuard — chặn bịa', () => {
   });
 
   it('tỉ lệ % có trong chính sách thì giữ, số liệu % bịa thì bỏ cả câu', () => {
-    const kept = groundingGuard('Học viên lỗi thì bị phạt 10% học phí, gia sư nhận phí nhận lớp 35%.', allowed);
+    const kept = groundingGuard('Học viên lỗi thì bị phạt 20% học phí, hết 7 ngày được hoàn 85% (nền tảng giữ 15%), gia sư nhận phí nhận lớp 35%.', allowed);
     expect(kept.violations).toBe(0);
 
     const dropped = groundingGuard('Khóa này rất tốt. Tỉ lệ đậu của học viên lên tới 95%. Bạn nên tham khảo thêm nhé.', allowed);

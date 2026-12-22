@@ -217,15 +217,16 @@ describe('compareCourses', () => {
 });
 
 describe('getRefundAdvice', () => {
-  it('Offline ➜ quy tắc 7 ngày và mức phạt đúng 10% / 20%', () => {
+  it('Offline ➜ quy tắc 7 ngày, mức phạt đúng 20% / 20% và hoàn 85% khi hết bảo hộ', () => {
     const advice = getRefundAdvice('offline');
 
     expect(advice.refundable).toBe(true);
     expect(advice.applies_to).toBe('offline');
     expect(advice.message).toContain('7 ngày');
-    expect(advice.message).toContain('phạt 10% học phí');
+    expect(advice.message).toContain('phạt 20% học phí');
     expect(advice.message).toContain('phạt 20% phí nhận lớp');
-    expect(advice.message).toContain('hoàn 90%');
+    expect(advice.message).toContain('hoàn 85% học phí tháng đầu');
+    expect(advice.message).toContain('15% từ học viên');
     expect(advice.message).toContain('hoàn 80%');
   });
 

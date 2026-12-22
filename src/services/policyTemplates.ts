@@ -1,6 +1,7 @@
 export interface PolicyTemplateSettings {
   platformFeePercent: number;
   commissionRatePercent: number;
+  studentCommissionPercent: number;
   escrowPaymentDeadlineHours: number;
   refundWindowDays: number;
   studentFaultPenaltyPercent: number;
@@ -25,6 +26,8 @@ export const POLICY_PLACEHOLDER_TOKENS = [
   '[PLATFORM_FEE_PERCENT]',
   '[TUTOR_SHARE_PERCENT]',
   '[COMMISSION_RATE_PERCENT]',
+  '[STUDENT_COMMISSION_PERCENT]',
+  '[STUDENT_DEPOSIT_RETURN_PERCENT]',
   '[ESCROW_DEADLINE_HOURS]',
   '[REFUND_WINDOW_DAYS]',
   '[STUDENT_FAULT_PENALTY_PERCENT]',
@@ -64,6 +67,8 @@ export const DEFAULT_POLICY_SECTION_TEMPLATES: ReadonlyArray<PolicySectionTempla
       'Admin kiểm duyệt rồi mở lớp công khai; các gia sư ứng tuyển (hoặc học viên chỉ định sẵn một gia sư); ' +
       'Admin chọn gia sư và giao lớp; hai bên có [ESCROW_DEADLINE_HOURS] giờ để nộp tiền giữ chỗ (ký quỹ); ' +
       'nộp đủ thì lớp bắt đầu, và có [REFUND_WINDOW_DAYS] ngày đầu để gửi yêu cầu hủy lớp hoặc hoàn tiền nếu cần. ' +
+      'Hết [REFUND_WINDOW_DAYS] ngày mà không có khiếu nại, học viên được hoàn [STUDENT_DEPOSIT_RETURN_PERCENT]% học phí tháng đầu về ví; ' +
+      'từ đó học viên trả học phí trực tiếp cho gia sư. ' +
       'Học phí tham khảo theo khối lớp và số buổi mỗi tuần có ở bảng giá tham khảo.',
   },
   {
@@ -71,8 +76,10 @@ export const DEFAULT_POLICY_SECTION_TEMPLATES: ReadonlyArray<PolicySectionTempla
     title: 'Ký quỹ giữ chỗ khi học Offline',
     content:
       'Sau khi Admin giao lớp Offline, học viên và gia sư có [ESCROW_DEADLINE_HOURS] giờ để nộp tiền giữ chỗ (ký quỹ). ' +
-      'Học viên nộp 100% học phí tháng đầu; gia sư nộp phí nhận lớp bằng ' +
+      'Học viên nộp 100% học phí tháng đầu làm tiền đặt cọc; gia sư nộp phí nhận lớp bằng ' +
       '[COMMISSION_RATE_PERCENT]% học phí tháng đầu. Cả hai khoản được trừ từ ví. ' +
+      'Nền tảng thu hoa hồng một lần: [STUDENT_COMMISSION_PERCENT]% học phí tháng đầu từ học viên và phí nhận lớp từ gia sư; ' +
+      'hết [REFUND_WINDOW_DAYS] ngày bảo hộ mà không có khiếu nại, học viên được hoàn [STUDENT_DEPOSIT_RETURN_PERCENT]% tiền đặt cọc. ' +
       'Quá [ESCROW_DEADLINE_HOURS] giờ mà học viên chưa nộp: lớp chuyển sang hết hạn (đóng hẳn) và gia sư được hoàn 100% phí nhận lớp đã nộp. ' +
       'Quá [ESCROW_DEADLINE_HOURS] giờ mà gia sư chưa nộp: lớp quay lại trạng thái mở để tìm gia sư khác và học viên được hoàn 100% học phí đã nộp.',
   },
@@ -84,7 +91,9 @@ export const DEFAULT_POLICY_SECTION_TEMPLATES: ReadonlyArray<PolicySectionTempla
       'quá [REFUND_WINDOW_DAYS] ngày thì không gửi được nữa. Admin xem xét và xác định bên có lỗi. ' +
       'Nếu lỗi thuộc học viên: học viên bị phạt [STUDENT_FAULT_PENALTY_PERCENT]% học phí (được hoàn [STUDENT_REFUND_PERCENT]%), gia sư được hoàn 100% phí nhận lớp. ' +
       'Nếu lỗi thuộc gia sư: gia sư bị phạt [TUTOR_FAULT_PENALTY_PERCENT]% phí nhận lớp (được hoàn [TUTOR_REFUND_PERCENT]%), học viên được hoàn 100% học phí. ' +
-      'Nếu Admin từ chối yêu cầu thì lớp tiếp tục học bình thường. Khóa Online và Video không có hoàn tiền sau khi thanh toán.',
+      'Nếu Admin từ chối yêu cầu thì lớp tiếp tục học bình thường. ' +
+      'Hết [REFUND_WINDOW_DAYS] ngày mà không có khiếu nại đang chờ xử lý, học viên được hoàn [STUDENT_DEPOSIT_RETURN_PERCENT]% học phí tháng đầu, nền tảng giữ [STUDENT_COMMISSION_PERCENT]%. ' +
+      'Khóa Online và Video không có hoàn tiền sau khi thanh toán.',
   },
   {
     id: 'role_restrictions',
@@ -160,7 +169,7 @@ export const DEFAULT_POLICY_FAQ_TEMPLATES: ReadonlyArray<PolicyFaqTemplate> = [
     id: 'faq-4',
     question: 'Học viên hoặc gia sư được yêu cầu hủy lớp/hoàn tiền Offline trong bao lâu?',
     answer:
-      'Trong vòng [REFUND_WINDOW_DAYS] ngày kể từ khi lớp được giao, hai bên có thể gửi yêu cầu hủy lớp và hoàn tiền. Lỗi thuộc học viên bị phạt [STUDENT_FAULT_PENALTY_PERCENT]% học phí; lỗi thuộc gia sư bị phạt [TUTOR_FAULT_PENALTY_PERCENT]% phí nhận lớp.',
+      'Trong vòng [REFUND_WINDOW_DAYS] ngày kể từ khi lớp được giao, hai bên có thể gửi yêu cầu hủy lớp và hoàn tiền. Lỗi thuộc học viên bị phạt [STUDENT_FAULT_PENALTY_PERCENT]% học phí; lỗi thuộc gia sư bị phạt [TUTOR_FAULT_PENALTY_PERCENT]% phí nhận lớp. Hết hạn mà không có khiếu nại, học viên được hoàn [STUDENT_DEPOSIT_RETURN_PERCENT]% học phí tháng đầu.',
   },
   {
     id: 'faq-5',
@@ -205,6 +214,8 @@ export function resolvePolicyPlaceholders(
     '[PLATFORM_FEE_PERCENT]': String(policy.platformFeePercent),
     '[TUTOR_SHARE_PERCENT]': String(tutorShare),
     '[COMMISSION_RATE_PERCENT]': String(policy.commissionRatePercent),
+    '[STUDENT_COMMISSION_PERCENT]': String(policy.studentCommissionPercent),
+    '[STUDENT_DEPOSIT_RETURN_PERCENT]': String(100 - policy.studentCommissionPercent),
     '[ESCROW_DEADLINE_HOURS]': String(policy.escrowPaymentDeadlineHours),
     '[REFUND_WINDOW_DAYS]': String(policy.refundWindowDays),
     '[STUDENT_FAULT_PENALTY_PERCENT]': String(policy.studentFaultPenaltyPercent),

@@ -49,12 +49,13 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Fallback về mặc định (10, 35, 48, 7, 10, 20, 15, false) và giữ đúng bộ config_key chuẩn của Leader', async () => {
+  it('1. Fallback về mặc định (10, 35, 15, 48, 7, 20, 20, 15, false) và giữ đúng bộ config_key chuẩn của Leader', async () => {
     vi.spyOn(prisma.systemConfig, 'findMany').mockResolvedValue([]);
 
     expect(POLICY_CONFIG_KEYS).toEqual({
       platformFeePercent: 'PLATFORM_FEE_PERCENT',
       commissionRatePercent: 'PLACEMENT_FEE_PERCENT',
+      studentCommissionPercent: 'STUDENT_COMMISSION_PERCENT',
       escrowPaymentDeadlineHours: 'ESCROW_DEADLINE_HOURS',
       refundWindowDays: 'REFUND_WINDOW_DAYS',
       studentFaultPenaltyPercent: 'STUDENT_FAULT_PENALTY_PERCENT',
@@ -304,6 +305,7 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
       student_tuition_amount: 1_000_000,
       tutor_fee_amount: 350_000,
       offline_class: {
+        status: 'ACTIVE',
         student: { user_id: 'stu-u1' },
         tutor: { user_id: 'tut-u1' },
         payments: [],
@@ -339,6 +341,42 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     expect(processJson).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('thành công') }));
   });
 
+  it('9b. refundTicketController: trả 409, không hoàn tiền lần hai khi học phí đã được chốt hoàn sau thời hạn bảo hộ', async () => {
+    const refundTicketModel = (prisma as unknown as {
+      refundTicket: { findUnique: ReturnType<typeof vi.fn> };
+    }).refundTicket;
+    vi.spyOn(refundTicketModel, 'findUnique').mockResolvedValue({
+      ticket_id: 'tkt-2',
+      class_id: 'cls-2',
+      status: 'PENDING',
+      student_tuition_amount: 1_000_000,
+      tutor_fee_amount: 350_000,
+      offline_class: {
+        status: 'ACTIVE',
+        student: { user_id: 'stu-u1' },
+        tutor: { user_id: 'tut-u1' },
+        payments: [
+          { payment_id: 'p-stu', type: 'STUDENT_TUITION', status: 'PARTIALLY_REFUNDED' },
+          { payment_id: 'p-tut', type: 'TUTOR_PLACEMENT_FEE', status: 'PAID' },
+        ],
+      },
+    });
+    const txSpy = vi.spyOn(prisma, '$transaction').mockResolvedValue([] as never);
+
+    const { res, statusMock } = createMockResponse();
+    await refundTicketController.adminProcessTicket(
+      {
+        user: { user_id: 'admin-1', role: 'admin' },
+        params: { ticketId: 'tkt-2' },
+        body: { status: 'APPROVED', fault_type: 'TUTOR_FAULT' },
+      } as unknown as Request,
+      res,
+    );
+
+    expect(statusMock).toHaveBeenCalledWith(409);
+    expect(txSpy).not.toHaveBeenCalled();
+  });
+
   it('10. attendance.service: determineInitialStatus dùng ngưỡng đi trễ động', () => {
     const start = new Date('2026-12-10T08:00:00.000Z');
     const joinedAt810 = new Date('2026-12-10T08:10:00.000Z');
@@ -351,6 +389,7 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     const customPolicy: PolicySettings = {
       platformFeePercent: 12,
       commissionRatePercent: 30,
+      studentCommissionPercent: 18,
       escrowPaymentDeadlineHours: 72,
       refundWindowDays: 10,
       studentFaultPenaltyPercent: 15,
@@ -374,6 +413,8 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     expect(byId.refund_7_days).toContain('10 ngày');
     expect(byId.refund_7_days).toContain('phạt 15%');
     expect(byId.refund_7_days).toContain('phạt 25%');
+    expect(byId.refund_7_days).toContain('hoàn 82% học phí tháng đầu');
+    expect(byId.escrow_48h).toContain('18% học phí tháng đầu từ học viên');
     expect(byId.attendance).toContain('20 phút');
     expect(byId.video_moderation).toContain('video_url');
     expect(byId.ai_privacy).toContain('Gemini');
@@ -385,6 +426,6 @@ describe('systemConfig.service & Dynamic Policy [BE-POL-01]', () => {
     });
 
     const percents = getPolicyPercents(customPolicy);
-    expect(percents).toEqual(expect.arrayContaining([12, 88, 30, 15, 85, 25, 75, 100]));
+    expect(percents).toEqual(expect.arrayContaining([12, 88, 30, 18, 82, 15, 85, 25, 75, 100]));
   });
 });

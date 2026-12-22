@@ -1,6 +1,18 @@
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
 import { resolveEscrowExpiration } from '../controllers/classRequest.controller';
+import { settleExpiredProtectionWindows } from '../services/offlineSettlement.service';
+
+async function runProtectionSettlement() {
+  try {
+    const { settled } = await settleExpiredProtectionWindows();
+    if (settled > 0) {
+      console.log(`[escrow-expiration-job] Đã hoàn tiền đặt cọc cho ${settled} lớp Offline hết thời hạn bảo hộ.`);
+    }
+  } catch (err) {
+    console.error('[escrow-expiration-job] protection settlement failed:', err);
+  }
+}
 
 export async function repairOrphanedEscrowRefunds() {
   try {
@@ -205,6 +217,7 @@ export function startEscrowExpirationJob() {
   repairOrphanedEscrowRefunds().catch((err) =>
     console.error('[escrow-expiration-job] initial repair scan failed:', err)
   );
+  void runProtectionSettlement();
 
   setInterval(async () => {
     try {
@@ -218,6 +231,7 @@ export function startEscrowExpirationJob() {
         );
       }
       await repairOrphanedEscrowRefunds();
+      await runProtectionSettlement();
     } catch (err) {
       console.error('[escrow-expiration-job] scan failed:', err);
     }

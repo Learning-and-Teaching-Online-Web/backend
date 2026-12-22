@@ -11,6 +11,7 @@ import {
 export const POLICY_CONFIG_KEYS = {
   platformFeePercent: 'PLATFORM_FEE_PERCENT',
   commissionRatePercent: 'PLACEMENT_FEE_PERCENT',
+  studentCommissionPercent: 'STUDENT_COMMISSION_PERCENT',
   escrowPaymentDeadlineHours: 'ESCROW_DEADLINE_HOURS',
   refundWindowDays: 'REFUND_WINDOW_DAYS',
   studentFaultPenaltyPercent: 'STUDENT_FAULT_PENALTY_PERCENT',
@@ -32,6 +33,8 @@ const ALL_POLICY_CONTENT_KEYS = [
 export interface PolicySettings {
   platformFeePercent: number;
   commissionRatePercent: number;
+  /** Hoa hồng nền tảng thu từ học viên lớp Offline (% học phí tháng đầu), giữ lại khi hết thời hạn bảo hộ. */
+  studentCommissionPercent: number;
   escrowPaymentDeadlineHours: number;
   refundWindowDays: number;
   studentFaultPenaltyPercent: number;
@@ -77,6 +80,15 @@ const POLICY_FIELD_META: Record<PolicyField, PolicyFieldMeta> = {
     max: 80,
     label: 'Phí nhận lớp Offline của gia sư (%)',
     description: 'Tỷ lệ phần trăm phí nhận lớp Offline gia sư phải nộp tính trên học phí tháng đầu (0-80%).',
+  },
+  studentCommissionPercent: {
+    kind: 'number',
+    key: POLICY_CONFIG_KEYS.studentCommissionPercent,
+    min: 0,
+    max: 50,
+    label: 'Hoa hồng lớp Offline từ học viên (%)',
+    description:
+      'Tỷ lệ phần trăm học phí tháng đầu nền tảng giữ lại làm hoa hồng khi hết thời hạn bảo hộ mà không có khiếu nại; phần còn lại hoàn về ví học viên (0-50%).',
   },
   escrowPaymentDeadlineHours: {
     kind: 'number',
@@ -155,9 +167,10 @@ const KEY_TO_FIELD = new Map<string, PolicyField>(
 export const DEFAULT_POLICY_SETTINGS: Readonly<PolicySettings> = {
   platformFeePercent: 10,
   commissionRatePercent: 35,
+  studentCommissionPercent: 15,
   escrowPaymentDeadlineHours: 48,
   refundWindowDays: 7,
-  studentFaultPenaltyPercent: 10,
+  studentFaultPenaltyPercent: 20,
   tutorFaultPenaltyPercent: 20,
   attendanceLateGraceMinutes: 15,
   allowOnlineVideoRefund: false,
@@ -610,6 +623,7 @@ export function computeEscrowPaymentDeadline(
 export interface SnakePolicySettings {
   platform_fee_percent: number;
   commission_rate_percent: number;
+  student_commission_percent: number;
   escrow_payment_deadline_hours: number;
   refund_window_days: number;
   student_fault_penalty_percent: number;
@@ -621,6 +635,7 @@ export interface SnakePolicySettings {
 export const SNAKE_TO_POLICY_FIELD: Readonly<Record<keyof SnakePolicySettings, PolicyField>> = {
   platform_fee_percent: 'platformFeePercent',
   commission_rate_percent: 'commissionRatePercent',
+  student_commission_percent: 'studentCommissionPercent',
   escrow_payment_deadline_hours: 'escrowPaymentDeadlineHours',
   refund_window_days: 'refundWindowDays',
   student_fault_penalty_percent: 'studentFaultPenaltyPercent',
@@ -633,6 +648,7 @@ export function toSnakePolicySettings(settings: PolicySettings): SnakePolicySett
   return {
     platform_fee_percent: settings.platformFeePercent,
     commission_rate_percent: settings.commissionRatePercent,
+    student_commission_percent: settings.studentCommissionPercent,
     escrow_payment_deadline_hours: settings.escrowPaymentDeadlineHours,
     refund_window_days: settings.refundWindowDays,
     student_fault_penalty_percent: settings.studentFaultPenaltyPercent,
