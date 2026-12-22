@@ -251,5 +251,72 @@ describe('Schedule conflict detection (Chặn trùng lịch)', () => {
 
       expect(insertSpy).not.toHaveBeenCalled();
     });
+
+    const setupTwoSessionCourse = (secondSessionStatus: string) => {
+      vi.spyOn(userRepository, 'findById').mockResolvedValue({ user_id: 'user-stu-1', role: 'student' } as never);
+      vi.spyOn(bookingRepository, 'findStudentProfileByUserId').mockResolvedValue({ student_id: 'stu-1' } as never);
+      vi.spyOn(courseRepository, 'findById').mockResolvedValue({
+        course_id: 'course-new',
+        type: 'online',
+        status: 'published',
+        price: 300000,
+        tutor: { user: { status: 'active' } },
+        schedules: [
+          {
+            schedule_id: 'new-s1',
+            start_time: new Date('2028-06-01T19:00:00.000Z'),
+            end_time: new Date('2028-06-01T20:30:00.000Z'),
+            status: 'upcoming',
+            booked_count: 0,
+            max_slot: 10
+          },
+          {
+            schedule_id: 'new-s2',
+            start_time: new Date('2028-06-08T19:00:00.000Z'),
+            end_time: new Date('2028-06-08T20:30:00.000Z'),
+            status: secondSessionStatus,
+            booked_count: 0,
+            max_slot: 10
+          }
+        ]
+      } as never);
+      vi.spyOn(bookingRepository, 'findByStudentIdAndCourse').mockResolvedValue(null);
+      vi.spyOn(bookingRepository, 'findActiveOnlineSchedulesByStudentId').mockResolvedValue([
+        {
+          schedule_id: 'old-s1',
+          course_id: 'course-old',
+          course_title: 'Toán 10 Live',
+          start_time: new Date('2028-06-08T19:30:00.000Z'),
+          end_time: new Date('2028-06-08T21:00:00.000Z'),
+          status: 'upcoming'
+        }
+      ]);
+      return vi.spyOn(bookingRepository, 'insert').mockResolvedValue({ booking_id: 'booking-1' } as never);
+    };
+
+    it('chặn 409 khi buổi trùng không phải là buổi được gửi trong scheduleId', async () => {
+      const insertSpy = setupTwoSessionCourse('upcoming');
+
+      await expect(
+        bookingService.createBooking('user-stu-1', 'course-new', 'new-s1')
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining('Toán 10 Live')
+      });
+
+      expect(insertSpy).not.toHaveBeenCalled();
+    });
+
+    it('cho đăng ký khi buổi duy nhất bị trùng đã hủy và không đổi trạng thái buổi học', async () => {
+      const insertSpy = setupTwoSessionCourse('cancelled');
+      const scheduleUpdateSpy = vi.spyOn(prisma.courseSchedule, 'update').mockResolvedValue({} as never);
+
+      await expect(
+        bookingService.createBooking('user-stu-1', 'course-new', 'new-s1')
+      ).resolves.toEqual({ booking_id: 'booking-1' });
+
+      expect(insertSpy).toHaveBeenCalledTimes(1);
+      expect(scheduleUpdateSpy).not.toHaveBeenCalled();
+    });
   });
 });

@@ -4,6 +4,12 @@ import { passwordUtil } from '../utils/password.util';
 import { jwtUtil } from '../utils/jwt.util';
 import { supabaseAdmin } from '../config/supabase';
 import { emailService } from './email.service';
+import {
+  isValidEmail,
+  isValidVietnamesePhone,
+  requireNonEmptyText,
+  validateOptionalDateOfBirth
+} from '../utils/inputValidation.util';
 
 export const SUSPENDED_ACCOUNT_MESSAGE = 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.';
 
@@ -20,12 +26,33 @@ export const authService = {
       throw new Error('Email, mật khẩu và họ tên là bắt buộc');
     }
 
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (!isValidEmail(cleanEmail)) {
+      throw new Error('Định dạng email không hợp lệ');
+    }
+
+    const cleanFullName = requireNonEmptyText(fullName, 'Họ tên', { minLength: 2, maxLength: 100 });
+
+    if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
+      throw new Error('Mật khẩu phải có độ dài từ 6 đến 128 ký tự');
+    }
+
+    if (phone !== undefined && phone !== null && String(phone).trim() !== '' && !isValidVietnamesePhone(phone)) {
+      throw new Error('Số điện thoại không đúng định dạng Việt Nam');
+    }
+
+    const parsedDob = validateOptionalDateOfBirth(dateOfBirth);
+
     if (role === 'admin') {
       throw new Error('Tài khoản Quản trị viên (Admin) không được đăng ký công khai');
     }
+    const effectiveRole = role || 'student';
+    if (!['student', 'tutor'].includes(effectiveRole)) {
+      throw new Error('Vai trò tài khoản không hợp lệ (chỉ chấp nhận student hoặc tutor)');
+    }
 
     // Kiểm tra xem email đã tồn tại chưa
-    const existingUser = await userRepository.findByEmail(email);
+    const existingUser = await userRepository.findByEmail(cleanEmail);
     if (existingUser) {
       throw new Error('Email này đã được sử dụng');
     }
@@ -35,13 +62,13 @@ export const authService = {
 
     // Tạo User trong CSDL (email_verified mặc định false)
     const user: any = await userRepository.createUser({
-      email,
+      email: cleanEmail,
       password: hashedPassword,
-      full_name: fullName,
-      phone,
+      full_name: cleanFullName,
+      phone: phone ? String(phone).trim() : phone,
       gender,
-      date_of_birth: dateOfBirth ? new Date(dateOfBirth) : undefined,
-      role: role || 'student'
+      date_of_birth: parsedDob,
+      role: effectiveRole
     });
 
     // Tạo token xác minh email (hết hạn sau 24 giờ)

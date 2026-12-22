@@ -1,5 +1,12 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/prisma';
+import { canViewClassContact, stripClassContact } from '../utils/classContactPrivacy.util';
+import {
+  isValidEmail,
+  isValidVietnamesePhone,
+  normalizeTrimmedString,
+  validateFiniteNumber
+} from '../utils/inputValidation.util';
 import { GradeLevel } from '@prisma/client';
 import {
   computeEscrowPaymentDeadline,
@@ -426,10 +433,51 @@ export const classRequestController = {
         other_requirements,
       } = req.body;
 
-      if (!student_name || !phone || !address_detail) {
+      const cleanStudentName = normalizeTrimmedString(student_name);
+      const cleanPhone = normalizeTrimmedString(phone);
+      const cleanAddress = normalizeTrimmedString(address_detail);
+
+      if (!cleanStudentName || !cleanPhone || !cleanAddress) {
         return res.status(400).json({
           message: 'Vui lòng điền đầy đủ các thông tin bắt buộc (*)',
         });
+      }
+
+      if (cleanStudentName.length < 2 || cleanStudentName.length > 100) {
+        return res.status(400).json({ message: 'Họ tên học viên phải có từ 2 đến 100 ký tự.' });
+      }
+
+      if (!isValidVietnamesePhone(cleanPhone)) {
+        return res.status(400).json({ message: 'Số điện thoại không đúng định dạng Việt Nam.' });
+      }
+
+      if (email !== undefined && email !== null && normalizeTrimmedString(email) !== '' && !isValidEmail(email)) {
+        return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
+      }
+
+      const rawPrice = class_salary ?? desired_price;
+      if (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') {
+        try {
+          validateFiniteNumber(rawPrice, 'Học phí đề xuất', { min: 0, max: 100_000_000 });
+        } catch (err: any) {
+          return res.status(400).json({ message: err.message });
+        }
+      }
+
+      if (num_students !== undefined && num_students !== null && num_students !== '') {
+        try {
+          validateFiniteNumber(num_students, 'Số học viên', { min: 1, max: 20, integer: true });
+        } catch (err: any) {
+          return res.status(400).json({ message: err.message });
+        }
+      }
+
+      if (sessions_per_week !== undefined && sessions_per_week !== null && sessions_per_week !== '') {
+        try {
+          validateFiniteNumber(sessions_per_week, 'Số buổi học mỗi tuần', { min: 1, max: 14, integer: true });
+        } catch (err: any) {
+          return res.status(400).json({ message: err.message });
+        }
       }
 
       const gEnum = mapToGradeLevel(grade_level || input_grade_id);
@@ -563,7 +611,8 @@ export const classRequestController = {
         }),
       ]);
 
-      const formattedItems = items.map((cls: any) => formatClassRequestResponse(cls));
+      // API công khai: không trả SĐT, email và dữ liệu nội bộ của học viên
+      const formattedItems = items.map((cls: any) => stripClassContact(formatClassRequestResponse(cls)));
 
       return res.json({
         total,
@@ -591,6 +640,7 @@ export const classRequestController = {
           : { class_code: id },
         include: {
           subject: { select: { name: true } },
+          student: { select: { user_id: true } },
           applications: {
             orderBy: { created_at: 'desc' },
             include: {
@@ -612,8 +662,8 @@ export const classRequestController = {
             ? { OR: [{ class_id: id }, { class_offline_code: id }] }
             : { class_offline_code: id },
           include: {
-            tutor: { select: { tutor_id: true, full_name: true, phone: true, avatar_url: true } },
-            student: { select: { student_id: true, full_name: true, phone: true } },
+            tutor: { select: { tutor_id: true, user_id: true, full_name: true, phone: true, avatar_url: true } },
+            student: { select: { student_id: true, user_id: true, full_name: true, phone: true } },
             payments: true,
             refund_tickets: {
               include: {
@@ -638,15 +688,16 @@ export const classRequestController = {
             const sub = await (prisma as any).subject.findUnique({ where: { subject_id: offlineClass.subject_id } });
             if (sub) extraSubName = sub.name;
           }
+          const offlineDetail = {
+            ...formatOfflineClassResponse(offlineClass, extraSubName),
+            is_active_offline_class: true,
+            tutor: offlineClass.tutor,
+            student: offlineClass.student,
+            payments: offlineClass.payments,
+            refund_tickets: offlineClass.refund_tickets,
+          };
           return res.json({
-            data: {
-              ...formatOfflineClassResponse(offlineClass, extraSubName),
-              is_active_offline_class: true,
-              tutor: offlineClass.tutor,
-              student: offlineClass.student,
-              payments: offlineClass.payments,
-              refund_tickets: offlineClass.refund_tickets,
-            },
+            data: canViewClassContact((req as any).user, offlineClass) ? offlineDetail : stripClassContact(offlineDetail),
           });
         }
 
@@ -679,13 +730,23 @@ export const classRequestController = {
 
       const selTutorMap = await buildSelectedTutorMap([classRequest]);
 
+      let viewerTutorCode: string | null = null;
+      if (reqUser?.role === 'tutor' && classRequest.selected_tutor_code) {
+        const viewerTutor = await (prisma as any).tutorProfile.findUnique({
+          where: { user_id: reqUser.user_id },
+          select: { tutor_code: true },
+        });
+        viewerTutorCode = viewerTutor?.tutor_code || null;
+      }
+
+      const detail = {
+        ...formatClassRequestResponse(classRequest, selTutorMap),
+        is_active_offline_class: false,
+        applications: sanitizedApplications,
+        payments: classRequest.payments,
+      };
       return res.json({
-        data: {
-          ...formatClassRequestResponse(classRequest, selTutorMap),
-          is_active_offline_class: false,
-          applications: sanitizedApplications,
-          payments: classRequest.payments,
-        },
+        data: canViewClassContact(reqUser, classRequest, viewerTutorCode) ? detail : stripClassContact(detail),
       });
     } catch (error: any) {
       console.error('Error fetching class detail:', error);

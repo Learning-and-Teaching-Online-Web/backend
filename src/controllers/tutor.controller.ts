@@ -3,6 +3,7 @@ import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
 import { tutorService } from '../services/tutor.service';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
+import { normalizeTrimmedString, validateFiniteNumber } from '../utils/inputValidation.util';
 
 export const tutorController = {
   // GET /tutors - Lấy tất cả gia sư
@@ -188,12 +189,22 @@ export const tutorController = {
         return;
       }
 
-      if (!amount || amount <= 0) {
-        res.status(400).json({ success: false, error: 'Số tiền rút phải lớn hơn 0' });
+      let numericAmount: number;
+      try {
+        numericAmount = validateFiniteNumber(amount, 'Số tiền rút', { min: 1, max: 50_000_000 });
+      } catch (err: any) {
+        res.status(400).json({ success: false, error: err.message });
         return;
       }
 
-      const data = await tutorService.withdrawFunds(userId, Number(amount), bankName, bankAccount);
+      const cleanBankName = normalizeTrimmedString(bankName);
+      const cleanBankAccount = normalizeTrimmedString(bankAccount);
+      if (!cleanBankName || !cleanBankAccount) {
+        res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Tên ngân hàng và Số tài khoản nhận tiền' });
+        return;
+      }
+
+      const data = await tutorService.withdrawFunds(userId, numericAmount, cleanBankName, cleanBankAccount);
       res.status(201).json({ success: true, message: 'Gửi yêu cầu rút tiền thành công', data });
     } catch (error: any) {
       console.error('Error in withdrawFunds controller:', error);
@@ -315,7 +326,8 @@ export const tutorController = {
         return;
       }
 
-      if (!title || (!file_url && !file_base64)) {
+      const cleanTitle = normalizeTrimmedString(title);
+      if (!cleanTitle || (!file_url && !file_base64)) {
         res.status(400).json({ success: false, error: 'Vui lòng nhập Tên chứng chỉ và chọn tệp minh chứng' });
         return;
       }

@@ -1,5 +1,11 @@
 import { tutorRepository } from '../repositories/tutor.repository';
 import { markTutorDirty } from './advisorIndexer.service';
+import {
+  isValidVietnamesePhone,
+  normalizeTrimmedString,
+  requireNonEmptyText,
+  validateFiniteNumber
+} from '../utils/inputValidation.util';
 import { bookingService } from './booking.service';
 
 export const tutorService = {
@@ -74,6 +80,26 @@ export const tutorService = {
 
   // Update tutor profile
   async updateMyProfile(userId: string, data: any) {
+    if (data && typeof data === 'object') {
+      if (data.full_name !== undefined) {
+        data.full_name = requireNonEmptyText(data.full_name, 'Họ tên gia sư', { minLength: 2, maxLength: 100 });
+      }
+      if (data.phone !== undefined && data.phone !== null && normalizeTrimmedString(data.phone) !== '') {
+        if (!isValidVietnamesePhone(data.phone)) {
+          throw new Error('Số điện thoại không đúng định dạng Việt Nam');
+        }
+      }
+      if (data.hourly_rate !== undefined && data.hourly_rate !== null && data.hourly_rate !== '') {
+        data.hourly_rate = validateFiniteNumber(data.hourly_rate, 'Học phí mỗi giờ', { min: 0, max: 20_000_000 });
+      }
+      if (data.experience_years !== undefined && data.experience_years !== null && data.experience_years !== '') {
+        data.experience_years = validateFiniteNumber(data.experience_years, 'Số năm kinh nghiệm', { min: 0, max: 60, integer: true });
+      }
+      if (data.graduation_year !== undefined && data.graduation_year !== null && data.graduation_year !== '') {
+        const maxYear = new Date().getFullYear() + 10;
+        data.graduation_year = validateFiniteNumber(data.graduation_year, 'Năm tốt nghiệp', { min: 1950, max: maxYear, integer: true });
+      }
+    }
     const updatedProfile = await tutorRepository.updateMyProfile(userId, data);
     const tutorIdForIndex = updatedProfile && typeof updatedProfile === 'object' && 'tutor_id' in updatedProfile ? String(updatedProfile.tutor_id) : null;
     markTutorDirty(tutorIdForIndex, { includeCourses: true });

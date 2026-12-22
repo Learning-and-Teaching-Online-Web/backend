@@ -8,6 +8,7 @@ import { tutorRepository } from '../repositories/tutor.repository';
 import { prisma } from '../config/prisma';
 import { markDirty } from './advisorIndexer.service';
 import { lessonSummaryService } from './lessonSummary.service';
+import { requireNonEmptyText, validateFiniteNumber } from '../utils/inputValidation.util';
 import {
   DayOfWeek,
   GenerateSessionsInput,
@@ -552,32 +553,45 @@ export const courseService = {
     if (!title || !subject || price === undefined) {
       throw new Error('Tiêu đề, môn học và giá tiền không được để trống');
     }
-    if (Number(price) < 0) {
-      throw new Error('Giá tiền không được nhỏ hơn 0');
+    const cleanTitle = requireNonEmptyText(title, 'Tiêu đề khóa học', { minLength: 2, maxLength: 200 });
+    const cleanSubject = requireNonEmptyText(subject, 'Môn học', { minLength: 1, maxLength: 100 });
+    const numericPrice = validateFiniteNumber(price, 'Giá tiền', { min: 0, max: 100_000_000 });
+    const effectiveType = type || 'online';
+    if (!['online', 'video', 'offline'].includes(effectiveType)) {
+      throw new Error('Loại khóa học không hợp lệ (chỉ chấp nhận online, video hoặc offline)');
     }
-    if (duration_minutes && Number(duration_minutes) <= 0) {
-      throw new Error('Thời lượng buổi học phải lớn hơn 0');
-    }
-    if ((type || 'online') === 'video' && courseData.status === 'published') {
+    const numericDuration =
+      duration_minutes !== undefined && duration_minutes !== null && duration_minutes !== ''
+        ? validateFiniteNumber(duration_minutes, 'Thời lượng buổi học (phút)', { min: 15, max: 480, integer: true })
+        : 60;
+    const numericMaxStudents =
+      max_students !== undefined && max_students !== null && max_students !== ''
+        ? validateFiniteNumber(max_students, 'Số học viên tối đa', { min: 1, max: 500, integer: true })
+        : 1;
+    const numericTotalSessions =
+      total_sessions !== undefined && total_sessions !== null && total_sessions !== ''
+        ? validateFiniteNumber(total_sessions, 'Tổng số buổi học', { min: 1, max: 200, integer: true })
+        : 1;
+    if (effectiveType === 'video' && courseData.status === 'published') {
       throw new Error(
         'Khóa học Video mới cần thêm ít nhất 1 bài giảng được Admin phê duyệt trước khi xuất bản công khai.'
       );
     }
 
-    const subjectId = await getOrCreateSubjectId(subject);
+    const subjectId = await getOrCreateSubjectId(cleanSubject);
 
     const payload = {
       tutor_id: tutor.tutor_id,
-      title,
+      title: cleanTitle,
       subject_id: subjectId,
-      description,
-      price: Number(price),
-      type: type || 'online',
-      status: (type || 'online') === 'video' ? 'draft' : courseData.status || undefined,
+      description: typeof description === 'string' ? description.trim() : description,
+      price: numericPrice,
+      type: effectiveType,
+      status: effectiveType === 'video' ? 'draft' : courseData.status || undefined,
       start_date: start_date ? new Date(start_date) : null,
-      duration_minutes: Number(duration_minutes) || 60,
-      max_students: Number(max_students) || 1,
-      total_sessions: Number(total_sessions) || 1,
+      duration_minutes: numericDuration,
+      max_students: numericMaxStudents,
+      total_sessions: numericTotalSessions,
       level,
       thumbnail_url
     };
@@ -655,13 +669,29 @@ export const courseService = {
 
     allowedFields.forEach(field => {
       if (courseData[field] !== undefined) {
-        if (field === 'price' && Number(courseData[field]) < 0) {
-          throw new Error('Giá tiền không được nhỏ hơn 0');
-        }
-        if (field === 'start_date') {
+        if (field === 'title') {
+          updatePayload[field] = requireNonEmptyText(courseData[field], 'Tiêu đề khóa học', { minLength: 2, maxLength: 200 });
+        } else if (field === 'price') {
+          updatePayload[field] = validateFiniteNumber(courseData[field], 'Giá tiền', { min: 0, max: 100_000_000 });
+        } else if (field === 'type') {
+          if (!['online', 'video', 'offline'].includes(courseData[field])) {
+            throw new Error('Loại khóa học không hợp lệ (chỉ chấp nhận online, video hoặc offline)');
+          }
+          updatePayload[field] = courseData[field];
+        } else if (field === 'start_date') {
           updatePayload[field] = courseData[field] ? new Date(courseData[field]) : null;
-        } else if (['duration_minutes', 'max_students', 'total_sessions'].includes(field)) {
-          updatePayload[field] = courseData[field] ? Number(courseData[field]) : null;
+        } else if (field === 'duration_minutes') {
+          updatePayload[field] = courseData[field]
+            ? validateFiniteNumber(courseData[field], 'Thời lượng buổi học (phút)', { min: 15, max: 480, integer: true })
+            : null;
+        } else if (field === 'max_students') {
+          updatePayload[field] = courseData[field]
+            ? validateFiniteNumber(courseData[field], 'Số học viên tối đa', { min: 1, max: 500, integer: true })
+            : null;
+        } else if (field === 'total_sessions') {
+          updatePayload[field] = courseData[field]
+            ? validateFiniteNumber(courseData[field], 'Tổng số buổi học', { min: 1, max: 200, integer: true })
+            : null;
         } else {
           updatePayload[field] = courseData[field];
         }

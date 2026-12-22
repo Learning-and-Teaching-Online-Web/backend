@@ -110,9 +110,8 @@ export const bookingService = {
 
     // 4.5. Check schedule overlap against student's other active online courses
     if (course.type === 'online' && Array.isArray(course.schedules) && course.schedules.length > 0) {
-      const targetSchedules = finalScheduleId
-        ? course.schedules.filter((s: any) => s.schedule_id === finalScheduleId && s.status !== 'cancelled')
-        : course.schedules.filter((s: any) => s.status !== 'cancelled');
+      // Đăng ký là học mọi buổi của khóa, nên luôn kiểm tra tất cả buổi kể cả khi client gửi scheduleId
+      const targetSchedules = course.schedules.filter((s: any) => s.status !== 'cancelled');
 
       if (targetSchedules.length > 0) {
         const studentSchedules = await bookingRepository.findActiveOnlineSchedulesByStudentId(student.student_id);
@@ -152,15 +151,7 @@ export const bookingService = {
       throw new Error(`Lỗi khi tạo đăng ký: ${insertError.message || insertError}`);
     }
 
-    // 7. Mark schedule as booked if specific schedule was passed
-    if (finalScheduleId) {
-      try {
-        await bookingRepository.markScheduleBooked(finalScheduleId, true);
-      } catch (schedError: any) {
-        console.error("Warning: Failed to mark schedule as booked:", schedError);
-      }
-    }
-
+    // Không đổi trạng thái buổi học khi đăng ký: buổi chỉ 'completed' khi gia sư kết thúc buổi dạy
     return booking;
   },
 

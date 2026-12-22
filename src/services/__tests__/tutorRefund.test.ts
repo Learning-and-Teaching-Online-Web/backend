@@ -33,8 +33,7 @@ vi.mock('../../repositories/booking.repository', () => ({
     findStudentProfileByUserId: vi.fn(),
     createStudentProfile: vi.fn(),
     findByStudentIdAndCourse: vi.fn(),
-    insert: vi.fn(),
-    markScheduleBooked: vi.fn()
+    insert: vi.fn()
   }
 }));
 

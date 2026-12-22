@@ -160,16 +160,6 @@ export const bookingRepository = {
     return result;
   },
 
-  // Mark schedule as booked
-  async markScheduleBooked(scheduleId: string, isBooked: boolean) {
-    const data = await (prisma as any).courseSchedule.update({
-      where: { schedule_id: scheduleId },
-      data: { status: isBooked ? 'completed' : 'upcoming' }
-    });
-
-    return data;
-  },
-
   // Insert multiple ClassSessions (Bảng class_sessions đã loại bỏ)
   async insertClassSessions(_sessions: any[]) {
     return { count: 0 };
