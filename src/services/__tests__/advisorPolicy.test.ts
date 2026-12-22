@@ -53,7 +53,7 @@ describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
     });
   });
 
-  it('số liệu khớp code nghiệp vụ: 48 giờ, 35%, 7 ngày, phạt 10% / 20%, phí nền tảng 10%', () => {
+  it('số liệu khớp code nghiệp vụ: 48 giờ, 35%, 7 ngày, phạt 20% / 20%, hoàn 85%, phí nền tảng 10%', () => {
     const byId = Object.fromEntries(getAdvisorPolicyEntries().map((entry) => [entry.id, entry.content]));
 
     expect(PLACEMENT_FEE_PERCENT).toBe(35);
@@ -63,9 +63,9 @@ describe('advisorPolicy — Kho chính sách (BE-ADV-03)', () => {
     expect(byId.escrow_48h).toContain('48 giờ');
     expect(byId.escrow_48h).toContain('35%');
     expect(byId.refund_7_days).toContain('7 ngày');
-    expect(byId.refund_7_days).toContain('phạt 10% học phí');
+    expect(byId.refund_7_days).toContain('phạt 20% học phí');
     expect(byId.refund_7_days).toContain('phạt 20% phí nhận lớp');
-    expect(byId.refund_7_days).toContain('hoàn 90%');
+    expect(byId.refund_7_days).toContain('hoàn 85% học phí tháng đầu');
     expect(byId.refund_7_days).toContain('hoàn 80%');
     expect(byId.buy_online_video).toContain('90%');
     expect(byId.buy_online_video).toContain('10% phí dịch vụ');

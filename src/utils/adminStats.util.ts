@@ -29,6 +29,8 @@ export interface OfflinePaymentStatRecord {
   refunded_amount: number | null;
   paid_at: Date | null;
   created_at: Date;
+  /** Trạng thái lớp Offline đã giao (null khi khoản tiền còn ở giai đoạn yêu cầu lớp). */
+  class_status?: 'ACTIVE' | 'CANCELLED' | null;
 }
 
 export interface TransactionGatewayRecord {
@@ -251,6 +253,10 @@ export function aggregateFinancialAnalytics(params: {
     } else if (payment.type === 'STUDENT_TUITION') {
       if (payment.status === 'PAID') {
         gmvContribution = paidAmount;
+      } else if (payment.status === 'PARTIALLY_REFUNDED' && payment.class_status === 'ACTIVE') {
+        // Hết thời hạn bảo hộ, lớp vẫn học: phần giữ lại là hoa hồng nền tảng thu từ học viên.
+        offlineCommissionContribution = Math.max(0, paidAmount - refundedAmount);
+        gmvContribution = offlineCommissionContribution;
       } else if (payment.status === 'PARTIALLY_REFUNDED') {
         const kept = payment.penalty_amount ?? Math.max(0, paidAmount - refundedAmount);
         penaltyContribution = Math.max(0, kept);

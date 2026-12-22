@@ -93,6 +93,7 @@ describe('Policy Public/Admin API & agreed_terms validation [BE-POL-02]', () => 
       platform_fee_percent: DEFAULT_POLICY_SETTINGS.platformFeePercent,
       tutor_share_percent: 100 - DEFAULT_POLICY_SETTINGS.platformFeePercent,
       commission_rate_percent: DEFAULT_POLICY_SETTINGS.commissionRatePercent,
+      student_commission_percent: DEFAULT_POLICY_SETTINGS.studentCommissionPercent,
       escrow_payment_deadline_hours: DEFAULT_POLICY_SETTINGS.escrowPaymentDeadlineHours,
       refund_window_days: DEFAULT_POLICY_SETTINGS.refundWindowDays,
       student_fault_penalty_percent: DEFAULT_POLICY_SETTINGS.studentFaultPenaltyPercent,

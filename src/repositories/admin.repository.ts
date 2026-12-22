@@ -102,6 +102,7 @@ export const adminRepository = {
           refunded_amount: true,
           paid_at: true,
           created_at: true,
+          offline_class: { select: { status: true } },
         },
       }),
       prisma.offlineClass.count({
@@ -191,6 +192,7 @@ export const adminRepository = {
       refunded_amount: p.refunded_amount !== null ? Number(p.refunded_amount) : null,
       paid_at: p.paid_at,
       created_at: p.created_at,
+      class_status: p.offline_class?.status ?? null,
     }));
 
     const txRecords: TransactionGatewayRecord[] = rawTransactions.map((t) => ({

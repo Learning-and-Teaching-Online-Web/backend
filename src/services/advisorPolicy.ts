@@ -40,8 +40,10 @@ export const TUTOR_SHARE_PERCENT = 90;
 export const PLACEMENT_FEE_PERCENT = 35;
 /** Số ngày được gửi yêu cầu hủy lớp/hoàn tiền kể từ ngày giao lớp (refundTicket.controller.ts). */
 export const REFUND_WINDOW_DAYS = 7;
-/** Phạt khi lỗi thuộc Học viên: 10% học phí. */
-export const STUDENT_FAULT_PENALTY_PERCENT = 10;
+/** Hoa hồng nền tảng thu từ học viên lớp Offline: 15% học phí tháng đầu (hoàn 85% khi hết hạn bảo hộ). */
+export const STUDENT_COMMISSION_PERCENT = 15;
+/** Phạt khi lỗi thuộc Học viên: 20% học phí. */
+export const STUDENT_FAULT_PENALTY_PERCENT = 20;
 /** Phạt khi lỗi thuộc Gia sư: 20% phí nhận lớp. */
 export const TUTOR_FAULT_PENALTY_PERCENT = 20;
 
@@ -63,6 +65,8 @@ export function getPolicyPercents(policy: PolicySettings = getCachedPolicySettin
     policy.platformFeePercent,
     100 - policy.platformFeePercent,
     policy.commissionRatePercent,
+    policy.studentCommissionPercent,
+    100 - policy.studentCommissionPercent,
     policy.studentFaultPenaltyPercent,
     policy.tutorFaultPenaltyPercent,
     100 - policy.studentFaultPenaltyPercent,

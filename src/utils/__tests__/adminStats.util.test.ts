@@ -230,4 +230,56 @@ describe('adminStats.util — Thống kê tài chính Admin', () => {
       totalWithdrawn: 500_000,
     });
   });
+
+  it('4. Học phí tháng đầu đã chốt hoàn 85% khi lớp ACTIVE -> 15% tính vào hoa hồng Offline; lớp CANCELLED vẫn là tiền phạt', () => {
+    const base = {
+      required_amount: 2_000_000,
+      paid_amount: 2_000_000,
+      paid_at: new Date('2026-12-12T03:00:00.000Z'),
+      created_at: new Date('2026-12-12T03:00:00.000Z'),
+    };
+    const result = aggregateFinancialAnalytics({
+      bookings: [],
+      offlinePayments: [
+        // Hết thời hạn bảo hộ: hoàn 1.700.000, giữ 300.000 làm hoa hồng
+        {
+          ...base,
+          type: 'STUDENT_TUITION',
+          status: 'PARTIALLY_REFUNDED',
+          penalty_amount: 0,
+          refunded_amount: 1_700_000,
+          class_status: 'ACTIVE',
+        },
+        // Lớp hủy do lỗi học viên: phạt 20% = 400.000
+        {
+          ...base,
+          type: 'STUDENT_TUITION',
+          status: 'PARTIALLY_REFUNDED',
+          penalty_amount: 400_000,
+          refunded_amount: 1_600_000,
+          class_status: 'CANCELLED',
+        },
+      ],
+      transactions: [],
+      tutors: [],
+      walletLiability: {
+        totalAvailableBalance: 0,
+        totalTutorBalance: 0,
+        totalStudentBalance: 0,
+        totalFrozenBalance: 0,
+        totalPaidOut: 0,
+      },
+      selectedYear: 2026,
+      selectedMonth: 12,
+      fallbackPlatformFeePercent: 10,
+    });
+
+    expect(result.selectedPeriodRevenue).toEqual({
+      gmv: 700_000,
+      netRevenue: 700_000,
+      courseCommission: 0,
+      offlineCommission: 300_000,
+      penaltyRevenue: 400_000,
+    });
+  });
 });

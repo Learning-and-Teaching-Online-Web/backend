@@ -46,7 +46,7 @@ export const refundTicketController = {
       const deadline = new Date(offlineClass.refund_deadline);
       if (now > deadline) {
         return res.status(400).json({
-          message: `Đã quá thời hạn 7 ngày được phép gửi yêu cầu hủy/hoàn tiền. Hạn chót là: ${deadline.toLocaleString('vi-VN')}`,
+          message: `Đã quá thời hạn bảo hộ được phép gửi yêu cầu hủy/hoàn tiền. Hạn chót là: ${deadline.toLocaleString('vi-VN')}`,
         });
       }
 
@@ -254,6 +254,14 @@ export const refundTicketController = {
       const payments = offlineClass.payments || [];
       const studentPayment = payments.find((p: any) => p.type === 'STUDENT_TUITION');
       const tutorPayment = payments.find((p: any) => p.type === 'TUTOR_PLACEMENT_FEE');
+
+      // Phòng thủ: tiền đặt cọc đã được chốt (vd. đã hoàn phần còn lại khi hết thời hạn bảo hộ) thì không hoàn lần hai.
+      const settledPayment = [studentPayment, tutorPayment].find((p: any) => p && p.status !== 'PAID');
+      if (offlineClass.status !== 'ACTIVE' || settledPayment) {
+        return res.status(409).json({
+          message: 'Khoản tiền giữ chỗ của lớp này đã được xử lý trước đó, không thể hoàn tiền thêm lần nữa.',
+        });
+      }
 
       // Execute transaction: Credit wallets, update payments, update class, set ticket COMPLETED
       const [updatedTicket] = await (prisma as any).$transaction([
