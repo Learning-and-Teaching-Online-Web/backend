@@ -42,7 +42,8 @@ export const courseController = {
       res.status(201).json({ success: true, message: 'Tạo khóa học thành công', data: result });
     } catch (error: any) {
       console.error('Error in createCourse controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 
@@ -61,7 +62,8 @@ export const courseController = {
       res.status(200).json({ success: true, message: 'Cập nhật khóa học thành công', data: result });
     } catch (error: any) {
       console.error('Error in updateCourse controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 
@@ -99,7 +101,8 @@ export const courseController = {
       res.status(201).json({ success: true, message: 'Thêm lịch dạy thành công', data: result });
     } catch (error: any) {
       console.error('Error in addSchedule controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const { status, message } = resolveCourseErrorStatus(error);
+      res.status(status).json({ success: false, error: message });
     }
   },
 

@@ -453,28 +453,63 @@ async function getOrCreateSubjectId(subjectName: string): Promise<string> {
   return subject.subject_id;
 }
 
-const syncGeneratedCourseSchedules = async (
+function formatScheduleDateTime(date: Date): string {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mi = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mi} ngày ${dd}/${mm}/${yyyy}`;
+}
+
+export function findScheduleOverlap(
+  candidateSlots: ReadonlyArray<{ start_time: Date | string; end_time: Date | string }>,
+  existingSchedules: ReadonlyArray<{
+    start_time: Date | string;
+    end_time: Date | string;
+    status?: string | null;
+    course?: { title?: string | null } | null;
+    course_title?: string | null;
+  }>
+): {
+  courseTitle: string;
+  candidateStart: Date;
+  candidateEnd: Date;
+  existingStart: Date;
+  existingEnd: Date;
+} | null {
+  for (const cand of candidateSlots) {
+    const candStart = new Date(cand.start_time);
+    const candEnd = new Date(cand.end_time);
+    if (isNaN(candStart.getTime()) || isNaN(candEnd.getTime())) continue;
+
+    for (const exist of existingSchedules) {
+      if (exist.status === 'cancelled') continue;
+      const existStart = new Date(exist.start_time);
+      const existEnd = new Date(exist.end_time);
+      if (isNaN(existStart.getTime()) || isNaN(existEnd.getTime())) continue;
+
+      if (existStart.getTime() < candEnd.getTime() && existEnd.getTime() > candStart.getTime()) {
+        return {
+          courseTitle: exist.course?.title || exist.course_title || 'Khóa học khác',
+          candidateStart: candStart,
+          candidateEnd: candEnd,
+          existingStart: existStart,
+          existingEnd: existEnd
+        };
+      }
+    }
+  }
+  return null;
+}
+
+const insertGeneratedCourseSchedules = async (
   courseId: string,
-  startDate: Date,
-  courseDays: unknown,
-  totalSessions: number,
-  durationMinutes: number,
-  maxStudents: number,
-  scheduleTime?: string
+  generated: SessionRecord[]
 ) => {
-  if (!Array.isArray(courseDays) || courseDays.length === 0 || totalSessions <= 0) {
+  if (!Array.isArray(generated) || generated.length === 0) {
     return;
   }
-
-  const generated = generateSessions({
-    course_id: courseId,
-    start_date: startDate,
-    schedules: courseDays,
-    total_sessions: totalSessions,
-    duration_minutes: durationMinutes || 60,
-    schedule_time: scheduleTime,
-    max_students: maxStudents || 1
-  });
 
   const schedulesPayload = generated.map((s) => ({
     course_id: courseId,
@@ -547,23 +582,43 @@ export const courseService = {
       thumbnail_url
     };
 
+    const courseDays = courseData.course_days || courseData.courseDays;
+    let preGeneratedSessions: SessionRecord[] = [];
+
+    if (
+      payload.type === 'online' &&
+      payload.start_date &&
+      Array.isArray(courseDays) &&
+      courseDays.length > 0 &&
+      payload.total_sessions > 0
+    ) {
+      preGeneratedSessions = generateSessions({
+        start_date: payload.start_date,
+        schedules: courseDays,
+        total_sessions: payload.total_sessions,
+        duration_minutes: payload.duration_minutes || 60,
+        schedule_time: courseData.schedule_time || courseData.start_time,
+        max_students: payload.max_students || 1
+      });
+
+      const existingSchedules = await courseRepository.findSchedulesByTutor(tutor.tutor_id);
+      const conflict = findScheduleOverlap(preGeneratedSessions, existingSchedules);
+      if (conflict) {
+        throw new CourseServiceError(
+          409,
+          `Lịch dạy bị trùng vào lúc ${formatScheduleDateTime(conflict.candidateStart)} với khóa học "${conflict.courseTitle}"`
+        );
+      }
+    }
+
     const createdCourse = await courseRepository.insert(payload);
 
-    const courseDays = courseData.course_days || courseData.courseDays;
     if (Array.isArray(courseDays)) {
       await courseRepository.syncCourseDays(createdCourse.course_id, courseDays);
     }
 
-    if (payload.type === 'online' && payload.start_date) {
-      await syncGeneratedCourseSchedules(
-        createdCourse.course_id,
-        payload.start_date,
-        courseDays,
-        payload.total_sessions,
-        payload.duration_minutes,
-        payload.max_students,
-        courseData.schedule_time || courseData.start_time
-      );
+    if (preGeneratedSessions.length > 0) {
+      await insertGeneratedCourseSchedules(createdCourse.course_id, preGeneratedSessions);
     }
 
     markDirty('course', createdCourse.course_id);
@@ -623,13 +678,7 @@ export const courseService = {
       }
     }
 
-    const updated = await courseRepository.update(courseId, updatePayload);
-
     const courseDays = courseData.course_days || courseData.courseDays;
-    if (courseDays !== undefined && Array.isArray(courseDays)) {
-      await courseRepository.syncCourseDays(courseId, courseDays);
-    }
-
     const effectiveType = updatePayload.type ?? course.type;
     const effectiveStartDate = updatePayload.start_date ?? course.start_date;
     const effectiveTotalSessions = updatePayload.total_sessions ?? course.total_sessions;
@@ -637,25 +686,46 @@ export const courseService = {
     const effectiveMaxStudents = updatePayload.max_students ?? course.max_students;
     const scheduleTime = courseData.schedule_time || courseData.start_time;
 
-    if (
+    let regeneratedSessions: SessionRecord[] = [];
+    const shouldRegenerateSchedules =
       course.status !== 'published' &&
       effectiveType === 'online' &&
-      effectiveStartDate &&
+      Boolean(effectiveStartDate) &&
       Array.isArray(courseDays) &&
       courseDays.length > 0 &&
-      effectiveTotalSessions > 0 &&
-      scheduleTime
-    ) {
+      Number(effectiveTotalSessions) > 0 &&
+      Boolean(scheduleTime);
+
+    if (shouldRegenerateSchedules) {
+      regeneratedSessions = generateSessions({
+        course_id: courseId,
+        start_date: effectiveStartDate,
+        schedules: courseDays,
+        total_sessions: Number(effectiveTotalSessions),
+        duration_minutes: Number(effectiveDuration) || 60,
+        schedule_time: scheduleTime,
+        max_students: Number(effectiveMaxStudents) || 1
+      });
+
+      const existingSchedules = await courseRepository.findSchedulesByTutor(tutor.tutor_id, courseId);
+      const conflict = findScheduleOverlap(regeneratedSessions, existingSchedules);
+      if (conflict) {
+        throw new CourseServiceError(
+          409,
+          `Lịch dạy bị trùng vào lúc ${formatScheduleDateTime(conflict.candidateStart)} với khóa học "${conflict.courseTitle}"`
+        );
+      }
+    }
+
+    const updated = await courseRepository.update(courseId, updatePayload);
+
+    if (courseDays !== undefined && Array.isArray(courseDays)) {
+      await courseRepository.syncCourseDays(courseId, courseDays);
+    }
+
+    if (shouldRegenerateSchedules) {
       await courseRepository.deleteCourseSchedules(courseId);
-      await syncGeneratedCourseSchedules(
-        courseId,
-        effectiveStartDate,
-        courseDays,
-        Number(effectiveTotalSessions),
-        Number(effectiveDuration) || 60,
-        Number(effectiveMaxStudents) || 1,
-        scheduleTime
-      );
+      await insertGeneratedCourseSchedules(courseId, regeneratedSessions);
     }
 
     markDirty('course', courseId);
@@ -721,26 +791,20 @@ export const courseService = {
       throw new Error(`Thời lượng lịch học (${diffMinutes} phút) phải khớp với thời lượng của khóa học (${course.duration_minutes} phút)`);
     }
 
-    // Check overlap with existing schedules of this tutor
+    // Check overlap with all existing active schedules of this tutor using exact [start_time, end_time) intervals
     const existingSchedules = await courseRepository.findSchedulesByTutor(tutor.tutor_id);
-    
     const newStartDate = new Date(start_time);
     const newEndDate = new Date(end_time);
-    const newStartMins = newStartDate.getHours() * 60 + newStartDate.getMinutes();
-    const newEndMins = newEndDate.getHours() * 60 + newEndDate.getMinutes();
 
-    for (const s of existingSchedules) {
-      // If it's recurring and on the same day
-      if (s.is_recurring && is_recurring && s.day_of_week === day_of_week) {
-        const existStartDate = new Date(s.start_time);
-        const existEndDate = new Date(s.end_time);
-        const existStartMins = existStartDate.getHours() * 60 + existStartDate.getMinutes();
-        const existEndMins = existEndDate.getHours() * 60 + existEndDate.getMinutes();
-        
-        if (existStartMins < newEndMins && existEndMins > newStartMins) {
-          throw new Error(`Khung giờ này đã bị trùng với khóa học: "${s.course.title}"`);
-        }
-      }
+    const conflict = findScheduleOverlap(
+      [{ start_time: newStartDate, end_time: newEndDate }],
+      existingSchedules
+    );
+    if (conflict) {
+      throw new CourseServiceError(
+        409,
+        `Khung giờ ${formatScheduleDateTime(newStartDate)} đã bị trùng với khóa học: "${conflict.courseTitle}"`
+      );
     }
 
     const payload = {

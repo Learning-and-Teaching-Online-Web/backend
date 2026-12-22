@@ -103,6 +103,63 @@ export const bookingRepository = {
     return data;
   },
 
+  // Find all active (non-cancelled) schedules of online courses the student is currently enrolled in
+  async findActiveOnlineSchedulesByStudentId(studentId: string) {
+    const bookings = await prisma.booking.findMany({
+      where: {
+        student_id: studentId,
+        status: { in: ['pending', 'confirmed'] },
+        course: {
+          type: 'online',
+          status: { in: ['published', 'draft'] }
+        }
+      },
+      include: {
+        course: {
+          select: {
+            course_id: true,
+            title: true,
+            schedules: {
+              where: { status: { not: 'cancelled' } },
+              select: {
+                schedule_id: true,
+                start_time: true,
+                end_time: true,
+                status: true
+              }
+            }
+          }
+        }
+      }
+    });
+
+    const result: Array<{
+      schedule_id: string;
+      course_id: string;
+      course_title: string;
+      start_time: Date;
+      end_time: Date;
+      status: string;
+    }> = [];
+
+    for (const b of bookings as any[]) {
+      const courseTitle = b.course?.title || 'Khóa học khác';
+      const schedules = Array.isArray(b.course?.schedules) ? b.course.schedules : [];
+      for (const s of schedules) {
+        result.push({
+          schedule_id: s.schedule_id,
+          course_id: b.course.course_id,
+          course_title: courseTitle,
+          start_time: s.start_time,
+          end_time: s.end_time,
+          status: s.status
+        });
+      }
+    }
+
+    return result;
+  },
+
   // Mark schedule as booked
   async markScheduleBooked(scheduleId: string, isBooked: boolean) {
     const data = await (prisma as any).courseSchedule.update({

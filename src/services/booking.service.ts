@@ -3,6 +3,7 @@ import { courseRepository } from '../repositories/course.repository';
 import { userRepository } from '../repositories/user.repository';
 import { prisma } from '../config/prisma';
 import { computePercentAmount, getPolicySettings } from './systemConfig.service';
+import { findScheduleOverlap } from './course.service';
 
 export function computeEnrolledCourseProgress(
   b: any,
@@ -105,6 +106,30 @@ export const bookingService = {
     const existingBooking = await bookingRepository.findByStudentIdAndCourse(student.student_id, courseId);
     if (existingBooking) {
       throw new Error('Bạn đã đăng ký khóa học này rồi');
+    }
+
+    // 4.5. Check schedule overlap against student's other active online courses
+    if (course.type === 'online' && Array.isArray(course.schedules) && course.schedules.length > 0) {
+      const targetSchedules = finalScheduleId
+        ? course.schedules.filter((s: any) => s.schedule_id === finalScheduleId && s.status !== 'cancelled')
+        : course.schedules.filter((s: any) => s.status !== 'cancelled');
+
+      if (targetSchedules.length > 0) {
+        const studentSchedules = await bookingRepository.findActiveOnlineSchedulesByStudentId(student.student_id);
+        const conflict = findScheduleOverlap(targetSchedules, studentSchedules);
+        if (conflict) {
+          const dd = String(conflict.candidateStart.getDate()).padStart(2, '0');
+          const mm = String(conflict.candidateStart.getMonth() + 1).padStart(2, '0');
+          const yyyy = conflict.candidateStart.getFullYear();
+          const hh = String(conflict.candidateStart.getHours()).padStart(2, '0');
+          const mi = String(conflict.candidateStart.getMinutes()).padStart(2, '0');
+          const err: any = new Error(
+            `Lịch học khóa này bị trùng vào lúc ${hh}:${mi} ngày ${dd}/${mm}/${yyyy} với khóa học "${conflict.courseTitle}" bạn đã đăng ký`
+          );
+          err.statusCode = 409;
+          throw err;
+        }
+      }
     }
 
     // 5. Build payload

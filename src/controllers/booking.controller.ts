@@ -23,7 +23,8 @@ export const bookingController = {
       res.status(201).json({ success: true, message: 'Đăng ký khóa học thành công', data: result });
     } catch (error: any) {
       console.error('Error in createBooking controller:', error);
-      res.status(400).json({ success: false, error: error.message || error });
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 400;
+      res.status(status).json({ success: false, error: error.message || error });
     }
   },
 

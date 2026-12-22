@@ -299,10 +299,12 @@ export const courseRepository = {
     });
   },
 
-  // Find all schedules of a tutor
-  async findSchedulesByTutor(tutorId: string) {
+  // Find all active schedules of a tutor (exclude cancelled sessions and optionally exclude a course being edited)
+  async findSchedulesByTutor(tutorId: string, excludeCourseId?: string) {
     const schedules = await (prisma.courseSchedule as any).findMany({
       where: {
+        status: { not: 'cancelled' },
+        ...(excludeCourseId ? { course_id: { not: excludeCourseId } } : {}),
         course: { tutor_id: tutorId, status: { in: ['published', 'draft'] } }
       },
       include: {
