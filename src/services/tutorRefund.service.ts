@@ -266,6 +266,8 @@ export async function refundBooking(input: RefundBookingInput) {
         booking_id: booking.booking_id,
         amount,
         payment_method: 'wallet',
+        category: 'refund',
+        direction: 'credit',
         description: `${REFUND_DESCRIPTION_PREFIX}: ${title}`,
         status: 'success',
         paid_at: now
@@ -299,6 +301,8 @@ export async function refundBooking(input: RefundBookingInput) {
             booking_id: booking.booking_id,
             amount: clawback,
             payment_method: 'wallet',
+            category: 'clawback',
+            direction: 'debit',
             description: `${CLAWBACK_DESCRIPTION_PREFIX}: ${title} (hoàn cho học viên)`,
             status: 'success',
             paid_at: now

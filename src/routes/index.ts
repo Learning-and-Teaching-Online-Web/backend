@@ -15,6 +15,7 @@ import gradeRoutes from './grade.routes';
 import classroomRoutes from './classroom.routes';
 import aiRoutes from './ai.routes';
 import policyRoutes from './policy.routes';
+import paymentRoutes from './payment.routes';
 
 const rootRouter = Router();
 
@@ -34,5 +35,6 @@ rootRouter.use('/grades', gradeRoutes);
 rootRouter.use('/classroom', classroomRoutes);
 rootRouter.use('/ai', aiRoutes);
 rootRouter.use('/policies', policyRoutes);
+rootRouter.use('/payments', paymentRoutes);
 
 export default rootRouter;

@@ -83,4 +83,15 @@ export const env = {
     advisorEmbedDim: Number(process.env.ADVISOR_EMBED_DIM) || 1536,
     /** Chu kỳ (phút) job đối soát chỉ mục tư vấn; mặc định 1440 phút (24 giờ); 0 = tắt job. */
     advisorReindexIntervalMinutes: parseNonNegativeNumber(process.env.ADVISOR_REINDEX_INTERVAL_MINUTES, 1440),
+
+    // ZaloPay v2 Payment Gateway (Sandbox / Production)
+    zalopayAppId: Number(process.env.ZALOPAY_APP_ID) || 2554,
+    zalopayKey1: (process.env.ZALOPAY_KEY1 || '').trim(),
+    zalopayKey2: (process.env.ZALOPAY_KEY2 || '').trim(),
+    zalopayEndpoint: (process.env.ZALOPAY_ENDPOINT || 'https://sb-openapi.zalopay.vn/v2').replace(/\/+$/, ''),
+    zalopayCallbackUrl: (process.env.ZALOPAY_CALLBACK_URL || '').trim(),
+    zalopayRedirectUrl:
+        (process.env.ZALOPAY_REDIRECT_URL || '').trim() ||
+        `${(process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '')}/payment/zalopay-return`,
+    enableMockDeposit: (process.env.ENABLE_MOCK_DEPOSIT || 'true').trim().toLowerCase() !== 'false',
 };

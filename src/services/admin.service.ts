@@ -1,5 +1,6 @@
 import { adminRepository } from '../repositories/admin.repository';
 import { prisma } from '../config/prisma';
+import type { AdminStatsQuery } from '../types/adminStats.types';
 import { markDirty, markTutorDirty, markUserDirty, scheduleStaticDocsReindex } from './advisorIndexer.service';
 import { syncVideoCoursePublishEligibility } from './course.service';
 import { handleUserSuspended } from './tutorRefund.service';
@@ -36,8 +37,8 @@ export class PolicyValidationError extends Error {
 }
 
 export const adminService = {
-  async getDashboardStats() {
-    return await adminRepository.getDashboardStats();
+  async getDashboardStats(query: AdminStatsQuery = {}) {
+    return await adminRepository.getDashboardStats(query);
   },
 
   async getUsers(query: any) {
@@ -238,7 +239,10 @@ export const adminService = {
   async getTransactions(query: any) {
     const filters = {
       page: Number(query.page) || 1,
-      limit: Number(query.limit) || 10
+      limit: Number(query.limit) || 10,
+      search: typeof query.search === 'string' ? query.search.trim() : undefined,
+      paymentMethod: typeof query.paymentMethod === 'string' ? query.paymentMethod.trim() : undefined,
+      status: typeof query.status === 'string' ? query.status.trim() : undefined,
     };
     const { transactions, total } = await adminRepository.getTransactions(filters);
     return {

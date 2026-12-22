@@ -683,6 +683,24 @@ enum TransactionStatus {
   refunded // Hoàn tiền: Giao dịch thanh toán này đã được thực hiện hoàn lại
 }
 
+// Nhóm nghiệp vụ chuẩn của giao dịch tài chính (phục vụ hiển thị nhãn, đối soát & báo cáo)
+enum TransactionCategory {
+  wallet_deposit  // Nạp tiền vào ví nội bộ (qua ZaloPay hoặc nạp trực tiếp)
+  withdrawal      // Rút tiền về tài khoản ngân hàng
+  course_payment  // Học viên thanh toán học phí khóa học Online / Video
+  course_earning  // Gia sư nhận thu nhập khóa học Online / Video (đã trừ phí nền tảng)
+  offline_tuition // Học viên nộp học phí tháng đầu giữ chỗ (escrow) lớp Offline
+  offline_fee     // Gia sư nộp phí nhận lớp giữ chỗ (escrow) lớp Offline
+  refund          // Hoàn tiền / hoàn phí vào ví cho Học viên hoặc Gia sư
+  clawback        // Thu hồi tiền khóa học từ ví Gia sư khi hoàn tiền cho Học viên
+}
+
+// Chiều biến động dòng tiền của giao dịch đối với chủ tài khoản (user_id)
+enum TransactionDirection {
+  credit // Tiền cộng vào (+)
+  debit  // Tiền trừ ra (-)
+}
+
 // Trạng thái yêu cầu rút tiền của Gia sư
 enum PayoutStatus {
   pending // Chờ xử lý: Gia sư gửi yêu cầu rút tiền, Admin chưa duyệt
@@ -745,10 +763,12 @@ model Transaction {
   user_id        String  @db.Uuid // Khóa ngoại liên kết tới users.user_id (người thực hiện thanh toán)
 
   // 2. Transaction Details & Amount
-  amount         Decimal           @db.Decimal(10, 2) // Số tiền thanh toán thực tế (VND)
-  payment_method PaymentMethod     @default(zalopay) // Phương thức thanh toán (zalopay | wallet)
+  amount         Decimal               @db.Decimal(10, 2) // Số tiền thanh toán thực tế (VND)
+  payment_method PaymentMethod         @default(zalopay) // Phương thức thanh toán (zalopay | wallet)
+  category       TransactionCategory? // Nhãn phân loại nghiệp vụ chuẩn (nullable cho dữ liệu cũ trước khi backfill)
+  direction      TransactionDirection? // Chiều biến động dòng tiền: credit (+) hoặc debit (-)
   description    String? // Mô tả giao dịch (VD: "Phí nhận lớp MS:89513", "Nạp tiền thủ công", "Học phí Toán 12")
-  status         TransactionStatus @default(pending) // Trạng thái giao dịch (pending -> success / failed)
+  status         TransactionStatus     @default(pending) // Trạng thái giao dịch (pending -> success / failed)
 
   // 3. Payment Gateway Callback Data
   zalopay_order_id      String? // AppTransID do hệ thống gửi sang ZaloPay để tạo đơn

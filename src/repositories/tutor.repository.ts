@@ -1,6 +1,7 @@
 import { prisma } from '../config/prisma';
 import { supabaseAdmin } from '../config/supabase';
 import { GradeLevel } from '@prisma/client';
+import { resolveTransactionLabel } from '../utils/transactionLabel.util';
 
 function mapGradeIdsToEnums(ids: any[]): GradeLevel[] {
   if (!Array.isArray(ids)) return [];
@@ -278,6 +279,8 @@ export const tutorRepository = {
             booking_id: bookingId,
             user_id: tutor.user_id,
             amount: netAmount,
+            category: 'course_earning',
+            direction: 'credit',
             status: 'success',
             payment_method: 'wallet'
           }
@@ -344,6 +347,11 @@ export const tutorRepository = {
     // Get course enrollment transactions
     const walletTransactions = await prisma.transaction.findMany({
       where: { user_id: userId },
+      include: {
+        offline_class_payment: {
+          select: { type: true }
+        }
+      },
       orderBy: { created_at: 'desc' }
     });
 
@@ -356,24 +364,45 @@ export const tutorRepository = {
     // Format transaction structure to align with UI expectations
     const formattedTransactions = [
       ...walletTransactions.map((tx: any) => {
-        const desc = tx.description || '';
-        const lowerDesc = desc.toLowerCase();
-        const isExpense = lowerDesc.includes('phí nhận lớp') || lowerDesc.includes('thu hồi');
+        const label = resolveTransactionLabel({
+          category: tx.category,
+          direction: tx.direction,
+          description: tx.description,
+          status: tx.status,
+          payment_method: tx.payment_method,
+          booking_id: tx.booking_id,
+          userRole: 'tutor',
+          offlinePaymentType: tx.offline_class_payment?.type,
+          zalopayCallbackData: tx.zalopay_callback_data
+        });
+        const isExpense = label.direction === 'debit';
         return {
           transaction_id: tx.transaction_id,
           type: (isExpense ? 'expense' : 'earning') as any,
+          category: label.category,
+          direction: label.direction,
           amount: Number(tx.amount),
+          payment_method: tx.payment_method || 'wallet',
+          zalopay_order_id: tx.zalopay_order_id || null,
+          zalopay_trans_id: tx.zalopay_trans_id || null,
           status: (tx.status === 'success' || tx.status === 'refunded') ? (tx.status as any) : tx.status === 'pending' ? ('pending' as const) : ('failed' as const),
           description: tx.description || 'Học phí nhận từ học sinh',
+          paid_at: tx.paid_at || null,
           created_at: tx.created_at
         };
       }),
       ...payouts.map((po: any) => ({
         transaction_id: po.payout_id,
         type: 'withdrawal' as const,
+        category: 'withdrawal' as const,
+        direction: 'debit' as const,
         amount: Number(po.amount),
+        payment_method: 'wallet',
+        zalopay_order_id: null,
+        zalopay_trans_id: null,
         status: po.status === 'completed' ? ('success' as const) : po.status === 'pending' ? ('pending' as const) : ('failed' as const),
         description: `Rút tiền về ${po.bank_name || 'Ngân hàng'} (${po.bank_account || ''})`,
+        paid_at: po.processed_at || null,
         created_at: po.created_at
       }))
     ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
