@@ -212,6 +212,7 @@ export const refundTicketController = {
 
       // Action: REJECT (atomic claim)
       if (status === 'REJECTED') {
+        const trimmedRejectNote = typeof admin_note === 'string' && admin_note.trim() ? admin_note.trim() : null;
         const claimedReject = await (prisma as any).refundTicket.updateMany({
           where: {
             ticket_id: ticketId,
@@ -219,7 +220,7 @@ export const refundTicketController = {
           },
           data: {
             status: 'REJECTED',
-            admin_note: admin_note || 'Không đủ căn cứ để hủy lớp và hoàn tiền.',
+            admin_note: trimmedRejectNote || 'Không đủ căn cứ để hủy lớp và hoàn tiền.',
             processed_by: adminUser.user_id,
             processed_at: new Date(),
           },

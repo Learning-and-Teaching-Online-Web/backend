@@ -42,6 +42,7 @@ function normalizePath(req: Request): string {
 function isExemptRoute(method: string, pathname: string): boolean {
   if (method !== 'POST') return false;
   if (pathname === '/api/payments/zalopay/callback') return true;
+  if (pathname === '/api/payments/zalopay/verify') return true;
   if (pathname === '/api/auth/refresh') return true;
   if (/^\/api\/classroom\/[^/]+\/attendance\/(heartbeat|leave)$/.test(pathname)) return true;
   if (/^\/api\/courses\/[^/]+\/lessons\/[^/]+\/watch-progress$/.test(pathname)) return true;

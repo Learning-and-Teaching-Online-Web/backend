@@ -14,6 +14,7 @@ const {
       upsert: vi.fn(),
     },
     transaction: {
+      findFirst: vi.fn(),
       create: vi.fn(),
     },
   };
@@ -107,5 +108,34 @@ describe('escrowExpiration.job — repairOrphanedEscrowRefunds', () => {
 
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(mockTxClient.wallet.upsert).not.toHaveBeenCalled();
+  });
+
+  it('kiểm tra lại giao dịch hoàn tiền bên trong transaction để không cộng ví 2 lần với payment đang ở trạng thái REFUNDED', async () => {
+    mockFindMany
+      .mockResolvedValueOnce([
+        {
+          payment_id: 'cfeb21a2-0000-0000-0000-000000000003',
+          class_id: null,
+          class_request_id: 'req-123',
+          payer_user_id: 'student-user-1',
+          type: 'STUDENT_TUITION',
+          status: 'REFUNDED',
+          refunded_amount: 2_000_000,
+          paid_amount: 2_000_000,
+          required_amount: 2_000_000,
+          class_request: { class_code: '99112' },
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    mockTxFindFirst.mockResolvedValueOnce(null);
+    mockTxClient.offlineClassPayment.updateMany.mockResolvedValueOnce({ count: 1 });
+    // Bên trong tx đã thấy giao dịch hoàn tiền vừa được lượt chạy khác ghi trước đó
+    mockTxClient.transaction.findFirst.mockResolvedValueOnce({ transaction_id: 'tx-existing' });
+
+    await repairOrphanedEscrowRefunds();
+
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockTxClient.wallet.upsert).not.toHaveBeenCalled();
+    expect(mockTxClient.transaction.create).not.toHaveBeenCalled();
   });
 });

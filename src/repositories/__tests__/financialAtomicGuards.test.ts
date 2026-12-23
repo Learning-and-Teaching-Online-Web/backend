@@ -34,6 +34,9 @@ const { mockTx, mockTransaction } = vi.hoisted(() => {
 vi.mock('../../config/prisma', () => ({
   prisma: {
     $transaction: mockTransaction,
+    systemConfig: {
+      findMany: vi.fn().mockResolvedValue([]),
+    },
   },
 }));
 

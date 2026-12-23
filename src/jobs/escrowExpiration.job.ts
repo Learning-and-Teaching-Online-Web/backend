@@ -14,7 +14,11 @@ async function runProtectionSettlement() {
   }
 }
 
+let isRepairOrphanedEscrowRunning = false;
+
 export async function repairOrphanedEscrowRefunds() {
+  if (isRepairOrphanedEscrowRunning) return;
+  isRepairOrphanedEscrowRunning = true;
   try {
     // CHỈ quét các khoản escrow thuộc ClassRequest chưa kích hoạt (class_id = null, class_request_id != null).
     // TUYỆT ĐỐI KHÔNG quét các khoản đã thuộc OfflineClass (class_id != null) vì chúng được xử lý hoàn tiền
@@ -104,6 +108,22 @@ export async function repairOrphanedEscrowRefunds() {
             }
           });
           if (claimed.count !== 1) return;
+
+          if (payment.status === 'REFUNDED' && typeof tx.transaction?.findFirst === 'function') {
+            const txAlreadyExists = await tx.transaction.findFirst({
+              where: {
+                user_id: studentUserId,
+                amount: refundAmt,
+                payment_method: 'wallet',
+                AND: [
+                  { description: { contains: 'Hoàn tiền 100% học phí' } },
+                  { description: { contains: classCodeTag } },
+                ],
+                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
+              },
+            });
+            if (txAlreadyExists) return;
+          }
 
           await tx.wallet.upsert({
             where: { user_id: studentUserId },
@@ -215,6 +235,22 @@ export async function repairOrphanedEscrowRefunds() {
           });
           if (claimed.count !== 1) return;
 
+          if (payment.status === 'REFUNDED' && typeof tx.transaction?.findFirst === 'function') {
+            const txAlreadyExists = await tx.transaction.findFirst({
+              where: {
+                user_id: tutorUserId,
+                amount: refundAmt,
+                payment_method: 'wallet',
+                AND: [
+                  { description: { contains: 'Hoàn tiền 100% phí nhận lớp' } },
+                  { description: { contains: tutorClassCodeTag } },
+                ],
+                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
+              },
+            });
+            if (txAlreadyExists) return;
+          }
+
           await tx.wallet.upsert({
             where: { user_id: tutorUserId },
             update: { balance: { increment: refundAmt }, updated_at: new Date() },
@@ -238,6 +274,8 @@ export async function repairOrphanedEscrowRefunds() {
     }
   } catch (err) {
     console.error('[repairOrphanedEscrowRefunds] Error repairing orphaned refunds:', err);
+  } finally {
+    isRepairOrphanedEscrowRunning = false;
   }
 }
 

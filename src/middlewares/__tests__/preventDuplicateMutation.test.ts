@@ -160,6 +160,7 @@ describe('preventDuplicateMutation middleware', () => {
     const cases: Array<Partial<Request>> = [
       { method: 'GET', originalUrl: '/api/tutors/wallet' },
       { method: 'POST', originalUrl: '/api/payments/zalopay/callback' },
+      { method: 'POST', originalUrl: '/api/payments/zalopay/verify', body: { app_trans_id: '261223_12345' } },
       { method: 'POST', originalUrl: '/api/auth/refresh' },
       { method: 'POST', originalUrl: '/api/classroom/sch-1/attendance/heartbeat' },
       { method: 'POST', originalUrl: '/api/courses/c-1/lessons/l-1/watch-progress' },
