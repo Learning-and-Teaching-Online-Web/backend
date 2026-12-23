@@ -49,6 +49,7 @@ import {
 } from './advisorReply';
 import {
   fetchPublicCourseData,
+  fetchPublicCoursesByPrice,
   fetchPublicPriceRange,
   loadSubjectFacets,
   retrieve,
@@ -60,6 +61,7 @@ import {
   buildPurchaseAdvice,
   compareCourses,
   draftClassRequest,
+  formatVndBalance,
   formatVndLabel,
   getReferencePrices,
   getRefundAdvice,
@@ -272,6 +274,68 @@ const VAGUE_GOAL_PATTERN =
   /^(?:tim\s+(?:gia\s+su|khoa\s+hoc)|tu\s+van|hoc\s+tap|muon\s+hoc|tim\s+hieu|khong|none|null)$/;
 const SESSION_COUNT_MENTION_PATTERN = /\b(buoi|tuan|tiet)\b/;
 const PRICE_REFINE_MENTION_PATTERN = /\b(re|dat|thap|cao|giam|bot|tien|gia|mac|ngan sach|hoc phi)\b/;
+/** Tin nhắn có nhắc tới tiền/giá ("500k", "2 triệu", "học phí", "rẻ"...); "gia sư" không tính là "giá". */
+const MONEY_MENTION_PATTERN =
+  /\b(re|dat|tien|phi|ngan sach|budget|vnd|dong|trieu|nghin)\b|\bgia\b(?!\s+su\b)|\d\s*(?:k|tr|d|cu)\b/;
+
+/** "lớp 9" (bỏ qua "vào/lên lớp 10" vì đó là mục tiêu, không phải lớp hiện tại). */
+const GRADE_MENTION_PATTERN = /(?<!\b(?:vao|len)\s)\blop\s*(1[0-2]|[1-9])\b/;
+/** "3 buổi/tuần", "3 buổi một tuần", "3 buổi mỗi tuần". */
+const SESSIONS_MENTION_PATTERN = /\b(\d{1,2})\s*buoi\s*(?:\/|mot|moi|1|tren)?\s*tuan\b/;
+
+/** Số tiền trong tin nhắn đã bỏ dấu: "500k", "500.000d", "1,5 trieu", "2tr", "300 nghin". */
+const PRICE_AMOUNT = String.raw`(\d+(?:[.,]\d+)*)\s*(trieu|tr|cu|nghin|ngan|k|vnd|dong|d)?(?![a-z0-9])`;
+const PRICE_RANGE_PATTERN = new RegExp(String.raw`(\btu\s+)?${PRICE_AMOUNT}\s*(?:den|toi|-|~)\s*${PRICE_AMOUNT}`, 'g');
+const PRICE_APPROX_PATTERN = new RegExp(String.raw`\b(?:khoang|tam|chung|xap xi|around|about)\s+${PRICE_AMOUNT}`);
+const PRICE_MAX_PATTERN = new RegExp(
+  String.raw`\b(?:duoi|khong qua|khong vuot qua|toi da|it hon|nho hon|re hon|under|below|less than|max|ngan sach|budget)\s*(?:la\s+|:\s*)?${PRICE_AMOUNT}`
+);
+const PRICE_MIN_PATTERN = new RegExp(String.raw`\b(?:tren|tu|toi thieu|it nhat|over|above|from)\s+${PRICE_AMOUNT}`);
+const PRICE_UNIT_MULTIPLIER: Record<string, number> = { k: 1e3, nghin: 1e3, ngan: 1e3, tr: 1e6, trieu: 1e6, cu: 1e6 };
+/** "khoảng X" ➜ khoảng giá X ± 20%. */
+const APPROX_PRICE_MARGIN = 0.2;
+const PRICE_SEARCH_INTENTS: ReadonlySet<AdvisorIntent['intent']> = new Set(['search_course', 'refine']);
+
+/** Đổi số tiền ra VND; số không có đơn vị nhân phải từ 1.000 trở lên mới tính là tiền (tránh "3 buổi", "lớp 9"). */
+function parsePriceAmount(digits: string, unit: string | undefined): number | undefined {
+  const multiplier = unit ? PRICE_UNIT_MULTIPLIER[unit] : undefined;
+  if (multiplier) {
+    const decimal = /^\d+[.,]\d{1,2}$/.test(digits);
+    const value = decimal ? Number(digits.replace(',', '.')) : Number(digits.replace(/[.,]/g, ''));
+    return Number.isFinite(value) ? Math.round(value * multiplier) : undefined;
+  }
+  const value = Number(digits.replace(/[.,]/g, ''));
+  return Number.isFinite(value) && value >= 1000 ? Math.round(value) : undefined;
+}
+
+/** [C4] Tách khoảng giá người dùng nói rõ ("dưới 500k", "từ 200k đến 500k", "khoảng 1 triệu", "trên 2tr"). */
+export function extractPriceBounds(normalizedMessage: string): { min_price?: number; max_price?: number } {
+  // Duyệt mọi cặp "A - B" (VD bỏ qua "lớp 6-9" để lấy "200k - 500k" phía sau).
+  for (const range of normalizedMessage.matchAll(PRICE_RANGE_PATTERN)) {
+    const [, from, firstDigits, firstUnit, secondDigits, secondUnit] = range;
+    // "từ 200 đến 500 nghìn": số đầu dùng chung đơn vị nhân với số sau.
+    const inherited = !firstUnit && secondUnit && PRICE_UNIT_MULTIPLIER[secondUnit] ? secondUnit : firstUnit;
+    const low = parsePriceAmount(firstDigits, inherited);
+    const high = parsePriceAmount(secondDigits, secondUnit);
+    if ((from || firstUnit || secondUnit) && low !== undefined && high !== undefined) {
+      return { min_price: Math.min(low, high), max_price: Math.max(low, high) };
+    }
+  }
+  const approx = PRICE_APPROX_PATTERN.exec(normalizedMessage);
+  const approxValue = approx ? parsePriceAmount(approx[1], approx[2]) : undefined;
+  if (approxValue !== undefined) {
+    return {
+      min_price: Math.round(approxValue * (1 - APPROX_PRICE_MARGIN)),
+      max_price: Math.round(approxValue * (1 + APPROX_PRICE_MARGIN))
+    };
+  }
+  const max = PRICE_MAX_PATTERN.exec(normalizedMessage);
+  const maxValue = max ? parsePriceAmount(max[1], max[2]) : undefined;
+  if (maxValue !== undefined) return { max_price: maxValue };
+  const min = PRICE_MIN_PATTERN.exec(normalizedMessage);
+  const minValue = min ? parsePriceAmount(min[1], min[2]) : undefined;
+  return minValue !== undefined ? { min_price: minValue } : {};
+}
 
 /**
  * AI đôi khi tự điền giá 0, số buổi/tuần hoặc refine_price dù người dùng không nhắc tới.
@@ -280,11 +344,36 @@ const PRICE_REFINE_MENTION_PATTERN = /\b(re|dat|thap|cao|giam|bot|tien|gia|mac|n
 export function cleanIntentSlots(intent: AdvisorIntent, message: string): AdvisorIntent {
   const normalizedMessage = normalizeVietnamese(message);
   const slots = { ...intent.slots };
+  // AI đôi khi tự thêm khoảng giá dù người dùng không nhắc tới tiền ➜ bỏ (giá của lượt trước vẫn được mergeSlots giữ lại).
+  if (!MONEY_MENTION_PATTERN.test(normalizedMessage) && !FREE_PATTERN.test(normalizedMessage)) {
+    delete slots.min_price;
+    delete slots.max_price;
+  }
   if (slots.min_price === 0) delete slots.min_price;
   if (slots.max_price === 0 && !FREE_PATTERN.test(normalizedMessage)) delete slots.max_price;
+  // [C4] AI bỏ sót ngân sách người dùng đã nói rõ ➜ tách bằng code (chỉ khi tìm khóa và AI chưa điền giá nào).
+  if (
+    PRICE_SEARCH_INTENTS.has(intent.intent) &&
+    slots.min_price === undefined &&
+    slots.max_price === undefined &&
+    MONEY_MENTION_PATTERN.test(normalizedMessage)
+  ) {
+    Object.assign(slots, extractPriceBounds(normalizedMessage));
+  }
   if (slots.goal && VAGUE_GOAL_PATTERN.test(normalizeVietnamese(slots.goal))) delete slots.goal;
   if (slots.sessions_per_week !== undefined && !SESSION_COUNT_MENTION_PATTERN.test(normalizedMessage)) {
     delete slots.sessions_per_week;
+  }
+  // AI đôi khi bỏ sót lớp / số buổi mỗi tuần người dùng đã nói rõ ➜ tách bằng code (qua bộ chuẩn hóa để kiểm tra hợp lệ).
+  if (slots.grade_level === undefined || slots.sessions_per_week === undefined) {
+    const extracted = normalizeIntent({
+      grade_level: GRADE_MENTION_PATTERN.exec(normalizedMessage)?.[1],
+      sessions_per_week: SESSIONS_MENTION_PATTERN.exec(normalizedMessage)?.[1]
+    }).slots;
+    if (slots.grade_level === undefined && extracted.grade_level) slots.grade_level = extracted.grade_level;
+    if (slots.sessions_per_week === undefined && extracted.sessions_per_week !== undefined) {
+      slots.sessions_per_week = extracted.sessions_per_week;
+    }
   }
 
   let cleanedFollowup = intent.followup;
@@ -468,8 +557,15 @@ function replyEmptyMessage(): BranchResult {
  * "rẻ hơn": siết ngân sách xuống dưới mức giá thấp nhất trong các thẻ vừa hiển thị
  * (hoặc dưới giá của thẻ người dùng nhắc tới), bỏ qua khóa miễn phí; chỉ đổi giá, các thông tin khác giữ nguyên.
  */
+const CHEAPER_REQUEST_PATTERN = /\b(re hon|(?:gia|hoc phi) (?:thap|mem) hon|it tien hon)\b/;
+
 async function applyPriceRefinement(context: ChatContext): Promise<AdvisorSlots> {
-  const { followup } = context.intent;
+  // AI có thể bỏ sót refine_price với câu "rẻ hơn" (VD nút "Tìm khóa rẻ hơn") ➜ nhận diện bằng code.
+  const followup =
+    context.intent.followup ??
+    (CHEAPER_REQUEST_PATTERN.test(normalizeVietnamese(context.message))
+      ? { kind: 'refine_price' as const, card_indexes: [] }
+      : undefined);
   if (followup?.kind !== 'refine_price' || context.intent.slots.max_price !== undefined) return context.slots;
   if (context.lastCardIds.length === 0) return context.slots;
 
@@ -535,6 +631,51 @@ function hasStrongEvidenceForCards(retrieval: RetrievalResult): boolean {
   );
 }
 
+/** Có giới hạn giá nhưng chưa nêu môn / khối lớp / trình độ / mục tiêu, và không phải tìm gia sư. */
+function isPriceOnlyRequest(context: ChatContext, slots: AdvisorSlots): boolean {
+  if (context.intent.intent === 'find_tutor') return false;
+  if (slots.min_price === undefined && slots.max_price === undefined) return false;
+  return !slots.subject && !slots.grade_level && !slots.level && !slots.goal;
+}
+
+/** [C4] Liệt kê khóa công khai theo khoảng giá (rẻ trước); null khi không có khóa nào hoặc lỗi DB ➜ dùng nhánh hỏi lại như cũ. */
+async function handlePriceOnlyListing(context: ChatContext, retrieval: RetrievalResult): Promise<BranchResult | null> {
+  let courses: CourseCandidateData[];
+  try {
+    courses = await fetchPublicCoursesByPrice(context.slots, MAX_CARDS);
+  } catch (error) {
+    console.error('[advisor] price-only listing failed:', error);
+    return null;
+  }
+  if (courses.length === 0) return null;
+
+  const cards: AdvisorCard[] = courses.map(toCourseCard);
+  const facts = {
+    mode: 'answer',
+    nhu_cau_da_biet: sortedSlots(context.slots),
+    khoa_hoc: courses.map((course, index) => describeCourseFact(course, index + 1))
+  };
+  const grounded = await composeGroundedReply(
+    context.message,
+    facts,
+    allowedFromCards(cards, userBudgetAmounts(context.slots)),
+    buildCandidatesFallback(courses, [], false)
+  );
+
+  return {
+    mode: 'answer',
+    reply: grounded.reply,
+    cards,
+    quick_replies: buildFollowupReplies(courses.length),
+    confidence: 'HIGH',
+    degraded: retrieval.degraded,
+    fallback_used: grounded.fallback_used,
+    retrieval_confidence: retrieval.confidence,
+    guard_violations: grounded.violations,
+    slots: context.slots
+  };
+}
+
 async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> {
   const slots = await applyPriceRefinement(context);
   const effective: ChatContext = { ...context, slots };
@@ -546,6 +687,11 @@ async function handleCatalogSearch(context: ChatContext): Promise<BranchResult> 
   }
 
   if (!hasStrongEvidenceForCards(retrieval)) {
+    // [C4] Chỉ nêu khoảng giá thì truy hồi ngữ nghĩa không khớp gì ➜ lọc thẳng khóa trong DB theo giá thay vì hỏi lại.
+    if (isPriceOnlyRequest(context, slots)) {
+      const priced = await handlePriceOnlyListing(effective, retrieval);
+      if (priced) return priced;
+    }
     return handleClarify(effective, retrieval, retrieval.candidates.length > 0);
   }
 
@@ -863,7 +1009,7 @@ async function handleMyStatus(context: ChatContext): Promise<BranchResult> {
   }
 
   // Dữ liệu ví/đơn của chính học viên được dựng bằng câu mẫu, không gửi cho Gemini.
-  const lines = [`Số dư ví của bạn là ${formatVndLabel(snapshot.wallet_balance)}.`];
+  const lines = [`Số dư ví của bạn là ${formatVndBalance(snapshot.wallet_balance)}.`];
   if (snapshot.unpaid_bookings.length > 0) {
     const unpaid = snapshot.unpaid_bookings
       .map((booking) => `"${booking.course_title}" (${formatVndLabel(booking.total_amount)})`)

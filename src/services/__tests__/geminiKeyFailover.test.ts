@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { FileState } from '@google/genai';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const {
   mockGoogleGenAIConstructor,
@@ -71,7 +71,8 @@ vi.mock('../../config/env', async () => {
 vi.mock('../../config/prisma', () => ({
   prisma: {
     courseLesson: {
-      update: vi.fn()
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 }))
     }
   }
 }));
@@ -79,7 +80,10 @@ vi.mock('../../config/prisma', () => ({
 import { collectGeminiApiKeys, env } from '../../config/env';
 import {
   aiService,
+  classifyGeminiError,
   embedTexts,
+  GEMINI_ADVISOR_TIMEOUT_MS,
+  GEMINI_REQUEST_TIMEOUT_MS,
   getConfiguredGeminiApiKeys,
   resetGeminiClientCache
 } from '../ai.service';
@@ -177,6 +181,78 @@ describe('Multi-key Gemini API failover', () => {
     expect(genKey2).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'gemini-3.8-flash' })
     );
+  });
+
+  it('C9: Key #1 bị 400 API_KEY_INVALID ➜ chuyển sang Key #2 thay vì báo lỗi luôn', async () => {
+    const genKey1 = getOrCreateMock(mockGenerateContentByKey, 'key-1-mock');
+    const genKey2 = getOrCreateMock(mockGenerateContentByKey, 'key-2-mock');
+
+    genKey1.mockRejectedValueOnce(
+      new Error(
+        '{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}'
+      )
+    );
+    genKey2.mockResolvedValueOnce({ text: 'Trả lời từ Key 2' });
+
+    const result = await aiService.generateText('Câu hỏi', { fallbackModels: [], retryDelayMs: 0 });
+
+    expect(result).toBe('Trả lời từ Key 2');
+    expect(genKey1).toHaveBeenCalledTimes(1);
+    expect(genKey2).toHaveBeenCalledTimes(1);
+  });
+
+  it('C9: lỗi 400 INVALID_ARGUMENT khác (không phải key sai) vẫn là lỗi không thử lại', () => {
+    expect(
+      classifyGeminiError(new Error('{"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT"}}'))
+    ).toBe('fatal');
+  });
+
+  describe('C10: giới hạn thời gian chờ Gemini', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('advisor: Gemini treo ➜ hủy request và báo lỗi timeout sau GEMINI_ADVISOR_TIMEOUT_MS', async () => {
+      vi.useFakeTimers();
+      const genKey1 = getOrCreateMock(mockGenerateContentByKey, 'key-1-mock');
+      let receivedSignal: AbortSignal | undefined;
+      genKey1.mockImplementation((request: { config?: { abortSignal?: AbortSignal } }) => {
+        receivedSignal = request.config?.abortSignal;
+        return new Promise(() => {});
+      });
+
+      const promise = aiService.generateText('Câu hỏi', {
+        providerScope: 'advisor',
+        fallbackModels: [],
+        maxRetriesPerModel: 1,
+        retryDelayMs: 0
+      });
+      const assertion = expect(promise).rejects.toThrow(/timeout/i);
+      await vi.advanceTimersByTimeAsync(GEMINI_ADVISOR_TIMEOUT_MS);
+      await assertion;
+
+      expect(genKey1).toHaveBeenCalledTimes(1);
+      expect(receivedSignal?.aborted).toBe(true);
+    });
+
+    it('mặc định: Gemini treo ➜ báo lỗi timeout sau GEMINI_REQUEST_TIMEOUT_MS, không chờ mãi', async () => {
+      vi.useFakeTimers();
+      const genKey1 = getOrCreateMock(mockGenerateContentByKey, 'key-1-mock');
+      genKey1.mockImplementation(() => new Promise(() => {}));
+
+      let settled = false;
+      const promise = aiService
+        .generateText('Câu hỏi', { fallbackModels: [], maxRetriesPerModel: 1, retryDelayMs: 0 })
+        .finally(() => {
+          settled = true;
+        });
+      const assertion = expect(promise).rejects.toThrow(/timeout/i);
+
+      await vi.advanceTimersByTimeAsync(GEMINI_ADVISOR_TIMEOUT_MS);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(GEMINI_REQUEST_TIMEOUT_MS);
+      await assertion;
+    });
   });
 
   it('embedTexts tự động chuyển sang Key #2 khi Key #1 gặp lỗi 429', async () => {

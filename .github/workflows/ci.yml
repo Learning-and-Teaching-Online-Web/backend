@@ -36,3 +36,6 @@ jobs:
           DIRECT_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
           DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
 
+
+      - name: Run Tests
+        run: npm test

@@ -5,6 +5,11 @@ import {
   type LessonProgressDetailRecord
 } from '../repositories/course.repository';
 import { tutorRepository } from '../repositories/tutor.repository';
+
+/** Ẩn link tải tài liệu (giữ tên/loại để hiển thị danh sách) với người chưa có quyền xem. */
+export function hideDocumentFileUrls<T extends { file_url?: unknown }>(documents: T[] | undefined | null): T[] {
+  return (documents || []).map((doc) => ({ ...doc, file_url: null }));
+}
 import { prisma } from '../config/prisma';
 import { markDirty } from './advisorIndexer.service';
 import { lessonSummaryService } from './lessonSummary.service';
@@ -66,6 +71,7 @@ function dispatchBackgroundLessonSummary(params: {
   videoUrl?: string;
   tempFile?: LocalTempMediaFile;
   durationSeconds?: number;
+  expectedVideoUrl?: string;
 }): void {
   void lessonSummaryService
     .processLessonSummary(params)
@@ -879,7 +885,8 @@ export const courseService = {
         title: created.title,
         videoUrl: created.video_url,
         tempFile,
-        durationSeconds
+        durationSeconds,
+        expectedVideoUrl: created.video_url
       });
     }
 
@@ -958,7 +965,8 @@ export const courseService = {
         title: updated.title || existingLesson.title,
         videoUrl: updated.video_url || existingLesson.video_url,
         tempFile,
-        durationSeconds
+        durationSeconds,
+        expectedVideoUrl: updated.video_url
       });
     }
 
@@ -1008,7 +1016,8 @@ export const courseService = {
       title: lesson.title,
       videoUrl: resolvedVideoUrl || undefined,
       tempFile,
-      durationSeconds: options?.durationSeconds
+      durationSeconds: options?.durationSeconds,
+      expectedVideoUrl: lesson.video_url
     });
 
     return {
@@ -1290,10 +1299,29 @@ export const courseService = {
       }
     }
 
+    // Tài liệu khóa trả phí: chỉ người có quyền xem nội dung mới nhận được link tải
+    const canViewMaterials = isModeratorOrOwner || visibilityOptions.canViewApprovedVideoUrl;
     return {
       ...course,
+      documents: canViewMaterials ? course.documents : hideDocumentFileUrls(course.documents),
       lessons: sanitizeCourseLessonsForListing(course.lessons, visibilityOptions)
     };
+  },
+
+  /** Quyền xem tài liệu/nội dung khóa học: Admin, gia sư chủ khóa, khóa miễn phí, hoặc học viên đã có quyền học. */
+  async canViewCourseMaterials(courseId: string, viewer?: { userId?: string; role?: string }): Promise<boolean | null> {
+    const course = await prisma.course.findUnique({
+      where: { course_id: courseId },
+      select: { tutor_id: true, price: true }
+    });
+    if (!course) return null;
+    if (viewer?.role === 'admin') return true;
+    if (viewer?.userId && viewer.role === 'tutor') {
+      const tutor = await tutorRepository.findByUserId(viewer.userId);
+      if (tutor && tutor.tutor_id === course.tutor_id) return true;
+    }
+    if (Number(course.price) <= 0) return true;
+    return viewer?.userId ? courseRepository.hasStudentCourseAccess(viewer.userId, courseId) : false;
   },
 
   // Generate teaching sessions

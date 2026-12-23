@@ -17,7 +17,7 @@ exports.favoriteController = {
                 return;
             }
             if (!tutorId) {
-                res.status(400).json({ success: false, error: 'Thiếu thông tin ID giảng viên' });
+                res.status(400).json({ success: false, error: 'Thiếu thông tin ID gia sư' });
                 return;
             }
             let student = await favorite_repository_1.favoriteRepository.findStudentProfileByUserId(userId);

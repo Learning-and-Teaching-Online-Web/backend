@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma';
 import { tutorRepository } from '../repositories/tutor.repository';
 import { supabaseAdmin } from '../config/supabase';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
+import { courseService, hideDocumentFileUrls } from '../services/course.service';
 
 
 export const documentController = {
@@ -10,12 +11,22 @@ export const documentController = {
   async getByCourse(req: Request, res: Response): Promise<void> {
     try {
       const courseId = req.params.courseId as string;
+      const viewer = (req as AuthenticatedRequest).user;
+      const canView = await courseService.canViewCourseMaterials(courseId, {
+        userId: typeof viewer?.id === 'string' ? viewer.id : undefined,
+        role: typeof viewer?.role === 'string' ? viewer.role : undefined
+      });
+      if (canView === null) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy khóa học này' });
+        return;
+      }
+
       const documents = await prisma.document.findMany({
         where: { course_id: courseId },
         orderBy: { created_at: 'asc' }
       });
 
-      res.status(200).json({ success: true, data: documents });
+      res.status(200).json({ success: true, data: canView ? documents : hideDocumentFileUrls(documents) });
     } catch (error: any) {
       console.error('Error fetching course documents:', error);
       res.status(400).json({ success: false, error: error.message || 'Lỗi lấy danh sách tài liệu/bài học' });

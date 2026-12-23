@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.favoriteRepository = void 0;
 const prisma_1 = require("../config/prisma");
+const studentCode_util_1 = require("../utils/studentCode.util");
 exports.favoriteRepository = {
     async findStudentProfileByUserId(userId) {
         return await prisma_1.prisma.studentProfile.findUnique({
@@ -9,9 +10,9 @@ exports.favoriteRepository = {
         });
     },
     async createStudentProfile(userId) {
-        return await prisma_1.prisma.studentProfile.create({
-            data: { user_id: userId }
-        });
+        return await (0, studentCode_util_1.withUniqueStudentCodeRetry)((studentCode) => prisma_1.prisma.studentProfile.create({
+            data: { user_id: userId, student_code: studentCode }
+        }));
     },
     async findFavorite(studentId, tutorId) {
         return await prisma_1.prisma.favorite.findUnique({

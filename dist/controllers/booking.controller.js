@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.bookingController = void 0;
+const env_1 = require("../config/env");
 const booking_service_1 = require("../services/booking.service");
 exports.bookingController = {
     // Create a new booking
@@ -59,6 +60,13 @@ exports.bookingController = {
     // Mock deposit for student wallet
     async depositStudentWallet(req, res) {
         try {
+            if (!env_1.env.enableMockDeposit) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Tính năng nạp trực tiếp đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
+                });
+                return;
+            }
             const userId = req.user?.id;
             if (!userId) {
                 res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });

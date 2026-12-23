@@ -2,16 +2,33 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.adminController = void 0;
 const admin_service_1 = require("../services/admin.service");
+const tutorRefund_service_1 = require("../services/tutorRefund.service");
 exports.adminController = {
     // 1. Dashboard Statistics
     async getDashboardStats(req, res) {
         try {
-            const stats = await admin_service_1.adminService.getDashboardStats();
+            const rawYear = req.query.year;
+            const rawMonth = req.query.month;
+            const parsedYear = typeof rawYear === 'string' && rawYear.trim() !== '' ? Number(rawYear) : undefined;
+            let parsedMonth = undefined;
+            if (typeof rawMonth === 'string' && rawMonth.trim() !== '') {
+                if (rawMonth.trim().toLowerCase() === 'all' || rawMonth.trim() === '0') {
+                    parsedMonth = null;
+                }
+                else {
+                    parsedMonth = Number(rawMonth);
+                }
+            }
+            const stats = await admin_service_1.adminService.getDashboardStats({
+                year: parsedYear,
+                month: parsedMonth,
+            });
             res.status(200).json({ success: true, data: stats });
         }
         catch (error) {
             console.error('Error in getDashboardStats:', error);
-            res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+            const message = error instanceof Error ? error.message : 'Internal server error';
+            res.status(500).json({ success: false, error: message });
         }
     },
     // 2. User Management
@@ -71,12 +88,12 @@ exports.adminController = {
     async updateTutorVerification(req, res) {
         try {
             const tutorId = req.params.tutorId;
-            const { status } = req.body;
+            const { status, adminNote } = req.body;
             if (!status) {
                 res.status(400).json({ success: false, error: 'Thiếu trạng thái phê duyệt' });
                 return;
             }
-            const profile = await admin_service_1.adminService.updateTutorVerification(tutorId, status);
+            const profile = await admin_service_1.adminService.updateTutorVerification(tutorId, status, adminNote);
             res.status(200).json({ success: true, message: 'Cập nhật hồ sơ gia sư thành công', data: profile });
         }
         catch (error) {
@@ -102,6 +119,10 @@ exports.adminController = {
             const adminId = req.user?.id;
             if (!status) {
                 res.status(400).json({ success: false, error: 'Thiếu trạng thái duyệt chứng chỉ' });
+                return;
+            }
+            if (status === 'rejected' && !adminNote?.trim()) {
+                res.status(400).json({ success: false, error: 'Vui lòng nhập lý do từ chối chứng chỉ.' });
                 return;
             }
             const certificate = await admin_service_1.adminService.updateCertificateStatus(certId, status, adminNote, adminId);
@@ -139,6 +160,40 @@ exports.adminController = {
             res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
         }
     },
+    async getVideoLessons(req, res) {
+        try {
+            const result = await admin_service_1.adminService.getVideoLessons(req.query);
+            res.status(200).json({ success: true, ...result });
+        }
+        catch (error) {
+            console.error('Error in getVideoLessons:', error);
+            res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+        }
+    },
+    async reviewLesson(req, res) {
+        try {
+            const lessonId = req.params.lessonId;
+            const { status, rejection_reason } = req.body || {};
+            const adminId = req.user?.id;
+            if (!status) {
+                res.status(400).json({ success: false, error: 'Thiếu trạng thái kiểm duyệt bài giảng' });
+                return;
+            }
+            const result = await admin_service_1.adminService.reviewLesson(lessonId, status, rejection_reason, adminId);
+            res.status(200).json({
+                success: true,
+                message: status === 'approved'
+                    ? 'Đã duyệt bài giảng video thành công!'
+                    : 'Đã từ chối bài giảng video và gửi lý do cho gia sư.',
+                data: result.lesson,
+                course_reverted_to_draft: result.course_reverted_to_draft
+            });
+        }
+        catch (error) {
+            console.error('Error in reviewLesson:', error);
+            res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
+        }
+    },
     // 5. Payment history & Payouts management
     async getTransactions(req, res) {
         try {
@@ -160,6 +215,39 @@ exports.adminController = {
             res.status(500).json({ success: false, error: error.message || 'Internal server error' });
         }
     },
+    async getTutorAffectedBookings(req, res) {
+        try {
+            const data = await (0, tutorRefund_service_1.getAffectedBookings)(req.params.tutorId);
+            res.status(200).json({ success: true, data });
+        }
+        catch (error) {
+            console.error('Error in getTutorAffectedBookings:', error);
+            const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+            res.status(400).json({ success: false, error: message });
+        }
+    },
+    async refundBooking(req, res) {
+        try {
+            const { amount, clawbackFromTutor, note } = req.body ?? {};
+            if (amount === undefined || amount === null || amount === '') {
+                res.status(400).json({ success: false, error: 'Thiếu số tiền hoàn' });
+                return;
+            }
+            const result = await (0, tutorRefund_service_1.refundBooking)({
+                bookingId: req.params.bookingId,
+                amount: Number(amount),
+                clawbackFromTutor: clawbackFromTutor !== false,
+                note: typeof note === 'string' ? note : undefined,
+                adminId: req.user?.id
+            });
+            res.status(200).json({ success: true, message: 'Hoàn tiền thành công', data: result });
+        }
+        catch (error) {
+            console.error('Error in refundBooking:', error);
+            const message = error instanceof Error ? error.message : 'Yêu cầu không hợp lệ';
+            res.status(400).json({ success: false, error: message });
+        }
+    },
     async updatePayoutStatus(req, res) {
         try {
             const payoutId = req.params.payoutId;
@@ -176,5 +264,40 @@ exports.adminController = {
             console.error('Error in updatePayoutStatus:', error);
             res.status(400).json({ success: false, error: error.message || 'Yêu cầu không hợp lệ' });
         }
-    }
+    },
+    // 6. System Policy Configs management
+    async getPolicies(_req, res) {
+        try {
+            const data = await admin_service_1.adminService.getPolicies();
+            res.status(200).json({ success: true, data });
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : 'Internal server error';
+            console.error('Error in getPolicies:', error);
+            res.status(500).json({ success: false, error: message });
+        }
+    },
+    async updatePolicies(req, res) {
+        try {
+            const data = await admin_service_1.adminService.updatePolicies(req.body);
+            res.status(200).json({
+                success: true,
+                message: 'Cập nhật chính sách hệ thống thành công',
+                data,
+            });
+        }
+        catch (error) {
+            if (error instanceof admin_service_1.PolicyValidationError) {
+                res.status(400).json({
+                    success: false,
+                    error: error.message,
+                    details: error.details,
+                });
+                return;
+            }
+            const message = error instanceof Error ? error.message : 'Không thể cập nhật chính sách hệ thống';
+            console.error('Error in updatePolicies:', error);
+            res.status(500).json({ success: false, error: message });
+        }
+    },
 };

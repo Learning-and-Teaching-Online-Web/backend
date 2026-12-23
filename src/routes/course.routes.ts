@@ -19,7 +19,7 @@ courseRoutes.post('/:courseId/comments', verifyAuth, courseCommentController.cre
 courseRoutes.delete('/comments/:commentId', verifyAuth, courseCommentController.delete);
 
 // Document routes
-courseRoutes.get('/:courseId/documents', documentController.getByCourse);
+courseRoutes.get('/:courseId/documents', optionalAuth, documentController.getByCourse);
 courseRoutes.post('/:courseId/documents', verifyAuth, requireApprovedTutor, documentController.create);
 courseRoutes.patch('/documents/:docId', verifyAuth, requireApprovedTutor, documentController.update);
 courseRoutes.delete('/documents/:docId', verifyAuth, requireApprovedTutor, documentController.delete);

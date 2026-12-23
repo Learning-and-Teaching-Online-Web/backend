@@ -15,6 +15,7 @@ import type { CourseCandidateData } from '../advisorRetriever.service';
 import {
   compareCourses,
   draftClassRequest,
+  formatVndBalance,
   formatVndLabel,
   getReferencePrices,
   getRefundAdvice,
@@ -47,6 +48,14 @@ describe('formatVndLabel', () => {
     expect(formatVndLabel(1200000)).toBe('1.200.000đ');
     expect(formatVndLabel(0)).toBe('Miễn phí');
     expect(formatVndLabel(Number.NaN)).toBe('Miễn phí');
+  });
+});
+
+describe('formatVndBalance (C6)', () => {
+  it('số dư ví 0 hiện "0đ" chứ không phải "Miễn phí"', () => {
+    expect(formatVndBalance(0)).toBe('0đ');
+    expect(formatVndBalance(Number.NaN)).toBe('0đ');
+    expect(formatVndBalance(300000)).toBe('300.000đ');
   });
 });
 

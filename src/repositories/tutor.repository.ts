@@ -31,6 +31,27 @@ function formatTutorUser(tutor: any) {
 }
 
 
+/**
+ * Dữ liệu gia sư trả về cho API công khai (không cần đăng nhập):
+ * bỏ số điện thoại, ảnh CCCD, ghi chú nội bộ của Admin, email đăng nhập,
+ * và thông tin liên hệ của học viên trong danh sách lớp offline.
+ */
+function toPublicTutor(tutor: any) {
+  if (!tutor) return tutor;
+  const { phone: _phone, id_card_front_url: _idCard, admin_note: _adminNote, ...rest } = tutor;
+  if (rest.user) {
+    const { email: _email, phone: _userPhone, ...publicUser } = rest.user;
+    rest.user = publicUser;
+  }
+  if (Array.isArray(rest.offline_classes)) {
+    rest.offline_classes = rest.offline_classes.map((cls: any) => {
+      const { phone: _p, email: _e, student_id: _sid, ...publicCls } = cls || {};
+      return publicCls;
+    });
+  }
+  return rest;
+}
+
 export const tutorRepository = {
 
   async findByUserId(userId: string) {
@@ -123,7 +144,7 @@ export const tutorRepository = {
       (result as any).offline_classes = [];
     }
 
-    return result;
+    return toPublicTutor(result);
   },
 
   async findAll() {
@@ -144,7 +165,7 @@ export const tutorRepository = {
       }
     });
 
-    return (data || []).map(formatTutorUser);
+    return (data || []).map((t: any) => toPublicTutor(formatTutorUser(t)));
   },
 
   // Calculate statistics for the Tutor Dashboard
@@ -233,7 +254,7 @@ export const tutorRepository = {
   },
 
   // Update a student booking status and optionally lock schedule
-  async updateBookingStatus(bookingId: string, status: 'confirmed' | 'cancelled' | any) {
+  async updateBookingStatus(bookingId: string, status: 'confirmed' | 'cancelled', tutorId: string) {
     const booking = await (prisma as any).booking.findUnique({
       where: { booking_id: bookingId },
       include: {
@@ -242,13 +263,24 @@ export const tutorRepository = {
     });
     if (!booking) throw new Error('Không tìm thấy lượt đặt lớp này');
 
+    // Chỉ gia sư sở hữu khóa học mới được duyệt/hủy lượt đặt lớp
+    if (!tutorId || booking.course?.tutor_id !== tutorId) {
+      throw new Error('Bạn không có quyền cập nhật lượt đặt lớp này');
+    }
+
+    // Trạng thái không đổi: không cập nhật lại để tránh cộng/trừ booked_count nhiều lần
+    if (booking.status === status) {
+      return booking;
+    }
+
     // Update booking status
     const updatedBooking = await (prisma as any).booking.update({
       where: { booking_id: bookingId },
       data: { status }
     });
 
-    // If confirmed, make sure schedule is booked and update tutor wallet balance
+    // Tiền học phí chỉ được cộng vào ví gia sư ở bước thanh toán (bookingService.payBooking / ZaloPay),
+    // việc duyệt đơn không được cộng thêm tiền.
     if (status === 'confirmed') {
       if (booking.schedule_id) {
         await (prisma as any).courseSchedule.update({
@@ -256,37 +288,7 @@ export const tutorRepository = {
           data: { booked_count: { increment: 1 } }
         });
       }
-
-      // Credit wallet of tutor (fetch tutor user_id first)
-      const tutor = await (prisma as any).tutorProfile.findUnique({
-        where: { tutor_id: booking.course.tutor_id },
-        select: { user_id: true }
-      });
-
-      if (tutor) {
-        const netAmount = Number(booking.total_amount) * 0.9;
-
-        // Find or create wallet
-        await (prisma as any).wallet.upsert({
-          where: { user_id: tutor.user_id },
-          create: { user_id: tutor.user_id, balance: netAmount },
-          update: { balance: { increment: netAmount } }
-        });
-
-        // Insert mock transaction for learning payment
-        await (prisma as any).transaction.create({
-          data: {
-            booking_id: bookingId,
-            user_id: tutor.user_id,
-            amount: netAmount,
-            category: 'course_earning',
-            direction: 'credit',
-            status: 'success',
-            payment_method: 'wallet'
-          }
-        });
-      }
-    } else if (status === 'cancelled') {
+    } else if (status === 'cancelled' && booking.status === 'confirmed') {
       if (booking.schedule_id) {
         await (prisma as any).courseSchedule.update({
           where: { schedule_id: booking.schedule_id },
@@ -294,7 +296,6 @@ export const tutorRepository = {
         });
       }
     }
-
 
     return updatedBooking;
   },

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { bookingRepository } from '../repositories/booking.repository';
 import { courseRepository } from '../repositories/course.repository';
 import { userRepository } from '../repositories/user.repository';
@@ -50,6 +51,45 @@ export function computeEnrolledCourseProgress(
   };
 }
 
+/** Lỗi khi khóa học (không phải khóa video) đã đủ sĩ số max_students. */
+export const COURSE_FULL_MESSAGE = 'Khóa học này đã đủ số lượng học viên tối đa, không thể đăng ký thêm.';
+
+/**
+ * Kiểm tra sĩ số: số lượt đăng ký ĐÃ THANH TOÁN (còn hiệu lực) không được vượt max_students.
+ * Khóa học video tự học không giới hạn sĩ số.
+ */
+type CourseCapacityInfo = { course_id: string; type?: string | null; max_students?: number | null };
+type BookingCountClient = { booking: { count: (args: { where: Prisma.BookingWhereInput }) => Promise<number> } };
+
+export async function isCourseFull(course: CourseCapacityInfo, client: BookingCountClient = prisma): Promise<boolean> {
+  if (!course || course.type === 'video') return false;
+  const maxStudents = Number(course.max_students);
+  if (!Number.isFinite(maxStudents) || maxStudents <= 0) return false;
+  const paidSeats = await client.booking.count({
+    where: {
+      course_id: course.course_id,
+      payment_status: 'paid',
+      status: { notIn: ['cancelled', 'refunded'] }
+    }
+  });
+  return paidSeats >= maxStudents;
+}
+
+/**
+ * Dùng TRONG transaction thanh toán: khóa dòng khóa học (SELECT ... FOR UPDATE) rồi mới đếm chỗ,
+ * để các lượt thanh toán cùng một khóa chạy lần lượt và không cùng thấy "còn chỗ".
+ */
+export async function isCourseFullLocked(
+  tx: BookingCountClient & { $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> },
+  course: CourseCapacityInfo
+): Promise<boolean> {
+  if (!course || course.type === 'video') return false;
+  const maxStudents = Number(course.max_students);
+  if (!Number.isFinite(maxStudents) || maxStudents <= 0) return false;
+  await tx.$queryRaw`SELECT course_id FROM courses WHERE course_id = ${course.course_id}::uuid FOR UPDATE`;
+  return isCourseFull(course, tx);
+}
+
 export const bookingService = {
   // Create a new booking (Supports Online & Offline courses)
   async createBooking(userId: string, courseId: string, scheduleId?: string, notes?: string) {
@@ -97,9 +137,17 @@ export const bookingService = {
     if (finalScheduleId) {
       const schedules = course.schedules || [];
       const schedule = schedules.find((s: any) => s.schedule_id === finalScheduleId);
-      if (schedule && (schedule.booked_count >= schedule.max_slot || schedule.status === 'completed')) {
+      // Lịch học phải thuộc đúng khóa học đang đăng ký
+      if (!schedule) {
+        throw new Error('Lịch học không thuộc khóa học này');
+      }
+      if (schedule.booked_count >= schedule.max_slot || schedule.status === 'completed') {
         throw new Error('Lịch học này đã đủ số lượng học viên hoặc đã kết thúc');
       }
+    }
+
+    if (await isCourseFull(course)) {
+      throw new Error(COURSE_FULL_MESSAGE);
     }
 
     // 4. Check if already enrolled in course
@@ -128,14 +176,8 @@ export const bookingService = {
       throw new Error(`Lỗi khi tạo đăng ký: ${insertError.message || insertError}`);
     }
 
-    // 7. Mark schedule as booked if specific schedule was passed
-    if (finalScheduleId) {
-      try {
-        await bookingRepository.markScheduleBooked(finalScheduleId, true);
-      } catch (schedError: any) {
-        console.error("Warning: Failed to mark schedule as booked:", schedError);
-      }
-    }
+    // Lưu ý: không đổi trạng thái lịch học ở bước đăng ký. Trạng thái 'completed' của lịch học
+    // nghĩa là buổi học đã kết thúc (dùng cho tiến độ/đánh giá), không phải "đã có người đặt".
 
     return booking;
   },
@@ -370,6 +412,10 @@ export const bookingService = {
 
     const totalAmount = Number(booking.total_amount);
 
+    if (await isCourseFull({ course_id: booking.course_id, type: booking.course.type, max_students: booking.course.max_students })) {
+      throw new Error(COURSE_FULL_MESSAGE);
+    }
+
     // 3. Check wallet balance
     const wallet = await prisma.wallet.findUnique({
       where: { user_id: userId }
@@ -386,11 +432,32 @@ export const bookingService = {
 
     // 5. Execute transaction
     const updatedBooking = await prisma.$transaction(async (tx) => {
-      // Deduct student wallet
-      await tx.wallet.update({
-        where: { user_id: userId },
+      // Kiểm tra lại sĩ số sau khi khóa dòng khóa học (chống 2 lượt thanh toán cùng lúc vượt sĩ số)
+      if (await isCourseFullLocked(tx, { course_id: booking.course_id, type: booking.course.type, max_students: booking.course.max_students })) {
+        throw new Error(COURSE_FULL_MESSAGE);
+      }
+
+      // Khóa đơn: chỉ một yêu cầu thanh toán được chuyển đơn sang 'paid' (chống thanh toán 2 lần đồng thời)
+      const bookingClaim = await tx.booking.updateMany({
+        where: {
+          booking_id: bookingId,
+          payment_status: { not: 'paid' },
+          status: { notIn: ['cancelled', 'refunded'] }
+        },
+        data: { payment_status: 'paid', updated_at: new Date() }
+      });
+      if (bookingClaim.count === 0) {
+        throw new Error('Đơn đăng ký này đã được thanh toán thành công.');
+      }
+
+      // Trừ ví có điều kiện số dư đủ ngay trong transaction (chống trừ 2 lần / ví âm)
+      const debit = await tx.wallet.updateMany({
+        where: { user_id: userId, balance: { gte: totalAmount } },
         data: { balance: { decrement: totalAmount }, updated_at: new Date() }
       });
+      if (debit.count === 0) {
+        throw new Error('Số dư ví học viên không đủ. Vui lòng nạp thêm tiền.');
+      }
 
       // Credit tutor wallet
       const tutorUserId = booking.course.tutor.user_id;

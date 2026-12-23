@@ -46,7 +46,7 @@ const verifyAuth = async (req, res, next) => {
     }
 };
 exports.verifyAuth = verifyAuth;
-const optionalAuth = async (req, _res, next) => {
+const optionalAuth = async (req, res, next) => {
     try {
         const authReq = req;
         const authHeader = authReq.headers.authorization;
@@ -68,8 +68,14 @@ const optionalAuth = async (req, _res, next) => {
                     };
                     authReq.token = token;
                 }
-                catch {
-                    // Token invalid/expired, continue without user
+                catch (err) {
+                    // Token đã hết hạn: trả 401 để frontend tự gia hạn token rồi gửi lại,
+                    // thay vì âm thầm coi người dùng đã đăng nhập là khách.
+                    if (err?.name === 'TokenExpiredError') {
+                        res.status(401).json({ success: false, error: 'Unauthorized: Token expired' });
+                        return;
+                    }
+                    // Token không hợp lệ: tiếp tục như khách
                 }
             }
         }

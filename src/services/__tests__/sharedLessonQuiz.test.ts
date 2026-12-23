@@ -114,6 +114,8 @@ describe('sharedLessonQuizService & lesson completion on submitQuiz', () => {
     expect((studentView.quiz.questions[0].options[0] as { is_correct?: boolean }).is_correct).toBeUndefined();
     expect(aiService.generateQuizRawJson).not.toHaveBeenCalled();
 
+    // Gia sư CHỦ khóa (tutor-1) thấy đáp án
+    vi.mocked(tutorRepository.findByUserId).mockResolvedValue({ tutor_id: 'tutor-1' } as never);
     const tutorView = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
       'lesson-1',
       'user-tutor-1',
@@ -124,6 +126,15 @@ describe('sharedLessonQuizService & lesson completion on submitQuiz', () => {
     expect((tutorView.quiz.questions[0] as { explanation?: string | null }).explanation).toBe(
       'Giải thích đáp án đúng'
     );
+
+    // Gia sư KHÁC (vd: học khóa miễn phí) chỉ thấy đề như học viên, không thấy đáp án
+    vi.mocked(tutorRepository.findByUserId).mockResolvedValue({ tutor_id: 'tutor-other' } as never);
+    const otherTutorView = await sharedLessonQuizService.getOrGenerateSharedLessonQuiz(
+      'lesson-1',
+      'user-tutor-2',
+      'tutor'
+    );
+    expect((otherTutorView.quiz.questions[0].options[0] as { is_correct?: boolean }).is_correct).toBeUndefined();
   });
 
   it('tự sinh 1 đề Quiz chung khi bài đã approved nhưng chưa có đề và chặn bài chưa duyệt', async () => {

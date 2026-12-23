@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { authService } from '../services/auth.service';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { env } from '../config/env';
+import { jwtUtil } from '../utils/jwt.util';
 
 export const authController = {
   async signUp(req: Request, res: Response): Promise<void> {
@@ -89,7 +90,13 @@ export const authController = {
           google_signup: 'true',
           email: result.email,
           fullName: result.fullName,
-          googleId: result.googleId || ''
+          googleId: result.googleId || '',
+          // Token do server ký, chứng minh thông tin Google đã được xác minh ở callback
+          signupToken: jwtUtil.generateGoogleSignupToken({
+            email: result.email,
+            fullName: result.fullName,
+            googleId: result.googleId || ''
+          })
         }).toString();
         res.redirect(`${env.frontendUrl}/auth?${queryParams}`);
       } else {

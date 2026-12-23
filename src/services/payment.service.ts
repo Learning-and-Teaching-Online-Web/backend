@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../config/prisma';
 import { bookingRepository } from '../repositories/booking.repository';
-import { bookingService } from './booking.service';
+import { bookingService, COURSE_FULL_MESSAGE, isCourseFull, isCourseFullLocked } from './booking.service';
 import { computePercentAmount, getPolicySettings } from './systemConfig.service';
 import {
   buildCreateOrderMac,
@@ -196,6 +196,7 @@ export const paymentService = {
               title: true,
               type: true,
               status: true,
+              max_students: true,
               tutor: {
                 select: {
                   user: {
@@ -251,6 +252,10 @@ export const paymentService = {
             400
           );
         }
+      }
+
+      if (await isCourseFull(booking.course)) {
+        throw new PaymentError(COURSE_FULL_MESSAGE, 409);
       }
 
       amount = Math.round(Number(booking.total_amount));
@@ -492,7 +497,34 @@ export const paymentService = {
       const platformFee = computePercentAmount(amount, platformFeePercent);
       const tutorShare = amount - platformFee;
 
-      const bookingClaim = await tx.booking.updateMany({
+      // Kiểm tra lại sĩ số lúc tiền đã về (khóa dòng khóa học để các lượt thanh toán chạy lần lượt).
+      // Khóa đã đủ chỗ ➜ hủy đơn này và tự động hoàn 100% vào ví học viên trả sau.
+      const bookingCourse = existingTx.booking?.course;
+      const courseFull = bookingCourse
+        ? await isCourseFullLocked(tx, {
+            course_id: bookingCourse.course_id,
+            type: bookingCourse.type,
+            max_students: bookingCourse.max_students,
+          })
+        : false;
+
+      if (courseFull) {
+        await tx.booking.updateMany({
+          where: {
+            booking_id: bookingId,
+            payment_status: { notIn: ['paid', 'refunded'] },
+            status: { notIn: ['cancelled', 'refunded'] },
+          },
+          data: {
+            status: 'cancelled',
+            cancelled_reason: 'Khóa học đã đủ số lượng học viên khi thanh toán hoàn tất, đã hoàn tiền vào ví',
+            cancelled_at: new Date(),
+            updated_at: new Date(),
+          },
+        });
+      }
+
+      const bookingClaim = courseFull ? { count: 0 } : await tx.booking.updateMany({
         where: {
           booking_id: bookingId,
           payment_status: { notIn: ['paid', 'refunded'] },
@@ -529,7 +561,9 @@ export const paymentService = {
             payment_method: 'wallet',
             category: 'refund',
             direction: 'credit',
-            description: `Hoàn tiền tự động vào ví do đơn khóa học đã được xử lý trước đó (${existingTx.zalopay_order_id || ''})`,
+            description: courseFull
+              ? `Hoàn tiền tự động vào ví do khóa học đã đủ số lượng học viên (${existingTx.zalopay_order_id || ''})`
+              : `Hoàn tiền tự động vào ví do đơn khóa học đã được xử lý trước đó (${existingTx.zalopay_order_id || ''})`,
             status: 'refunded',
             paid_at: new Date(),
           },
@@ -769,7 +803,7 @@ export const paymentService = {
       });
 
       const successMessage = finalized.autoRefundedToWallet
-        ? 'Đơn khóa học đã được xử lý trước đó; số tiền thanh toán ZaloPay đã được hoàn tự động vào Ví nội bộ của bạn.'
+        ? 'Không thể hoàn tất đơn khóa học (khóa học đã đủ số lượng học viên hoặc đơn đã được xử lý trước đó); số tiền thanh toán ZaloPay đã được hoàn tự động vào Ví nội bộ của bạn.'
         : purpose === 'wallet_deposit'
           ? `Nạp ${amount.toLocaleString('vi-VN')} VNĐ vào ví qua ZaloPay thành công!`
           : 'Thanh toán khóa học qua ZaloPay thành công! Bạn đã có thể bắt đầu học ngay.';

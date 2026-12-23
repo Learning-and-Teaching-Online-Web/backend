@@ -6,6 +6,13 @@ import { swaggerDocument } from "./config/swagger";
 
 const app = express();
 
+// Khi chạy sau reverse proxy / load balancer, đặt TRUST_PROXY = số tầng proxy (vd 1)
+// để req.ip là IP thật của khách (giới hạn chatbot theo IP). Không đặt = không tin header X-Forwarded-For.
+const trustProxyHops = Number(process.env.TRUST_PROXY);
+if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
+  app.set('trust proxy', trustProxyHops);
+}
+
 const allowedOrigins = [
   process.env.FRONTEND_URL,
   'http://localhost:5173',
@@ -19,7 +26,8 @@ app.use(cors({
     if (!origin || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      callback(null, true); // Fallback to true in dev if unknown origin, but explicitly set headers
+      // Tên miền lạ: không gửi header CORS, trình duyệt sẽ chặn. Tên miền frontend thật đặt qua FRONTEND_URL.
+      callback(null, false);
     }
   },
   credentials: true,

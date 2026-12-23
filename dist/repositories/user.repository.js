@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.userRepository = void 0;
 const prisma_1 = require("../config/prisma");
 const client_1 = require("@prisma/client");
+const studentCode_util_1 = require("../utils/studentCode.util");
 function mapToGradeLevel(val) {
     if (!val)
         return null;
@@ -40,6 +41,7 @@ exports.userRepository = {
             avatar_url: profile?.avatar_url || null,
             date_of_birth: profile?.date_of_birth || null,
             gender: profile?.gender || null,
+            student_code: user.student_profile?.student_code || null,
             cccd: user.admin_profile?.cccd || null,
             position: user.admin_profile?.position || null
         };
@@ -57,7 +59,7 @@ exports.userRepository = {
             }
         });
         if (role === 'student') {
-            await prisma_1.prisma.studentProfile.upsert({
+            await (0, studentCode_util_1.withUniqueStudentCodeRetry)((studentCode) => prisma_1.prisma.studentProfile.upsert({
                 where: { user_id: user.user_id },
                 update: {
                     full_name: data.full_name,
@@ -67,12 +69,13 @@ exports.userRepository = {
                 },
                 create: {
                     user_id: user.user_id,
+                    student_code: studentCode,
                     full_name: data.full_name,
                     phone: data.phone,
                     gender: data.gender,
                     date_of_birth: data.date_of_birth
                 }
-            });
+            }));
         }
         else if (role === 'tutor') {
             const generatedCode = `GS${Math.floor(1000 + Math.random() * 9000)}`;
@@ -140,8 +143,10 @@ exports.userRepository = {
             avatar_url: profile?.avatar_url || null,
             date_of_birth: profile?.date_of_birth || null,
             gender: profile?.gender || null,
+            student_code: user.student_profile?.student_code || null,
             position: user.admin_profile?.position || null,
             metadata: user.student_profile ? {
+                student_code: user.student_profile.student_code || null,
                 address_detail: user.student_profile.address_detail,
                 province: user.student_profile.province,
                 district: user.student_profile.district,
@@ -187,17 +192,18 @@ exports.userRepository = {
                 }
             }
             if (Object.keys(profileUpdate).length > 0) {
-                await prisma_1.prisma.studentProfile.upsert({
+                await (0, studentCode_util_1.withUniqueStudentCodeRetry)((studentCode) => prisma_1.prisma.studentProfile.upsert({
                     where: { user_id: userId },
                     update: profileUpdate,
                     create: {
                         user_id: userId,
+                        student_code: studentCode,
                         full_name: full_name || '',
                         phone,
                         avatar_url,
                         ...profileUpdate
                     }
-                });
+                }));
             }
         }
         else if (role === 'tutor') {

@@ -25,6 +25,7 @@ import {
   clearQueryEmbeddingCache,
   computeBusinessScore,
   dropWeakCandidates,
+  fetchPublicCoursesByPrice,
   fuseRankings,
   hasSpecificNeed,
   retrieve,
@@ -364,5 +365,81 @@ describe('advisorRetriever — retrieve', () => {
 
     const result = await retrieve(makeIntent({ slots: { learning_mode: 'any', subject: 'Toán' } }));
     expect(result.candidates.map((c) => c.kind === 'course' && c.course.course_id)).toEqual(['c-toan']);
+  });
+
+  it('C2: tìm gia sư có slots.subject ➜ loại gia sư lệch môn (theo ngành và môn các khóa đang dạy)', async () => {
+    const tutorHit = (key: string, score: number): SearchHit => ({ entity_type: 'tutor', entity_key: key, chunk_index: 0, score });
+    const tutorRow = (id: string, major: string | null, courses: Array<{ title: string; subject: string | null }>) => ({
+      tutor_id: id,
+      full_name: `Gia sư ${id}`,
+      avatar_url: null,
+      university: null,
+      major,
+      rating: 4.5,
+      teaching_mode: 'both',
+      grade_levels: ['grade_12'],
+      courses: courses.map((course) => ({
+        title: course.title,
+        subject_relation: course.subject ? { name: course.subject } : null
+      }))
+    });
+    mockSearchRepo.vectorSearch.mockResolvedValue([
+      tutorHit('t-van', 0.8),
+      tutorHit('t-ly', 0.79),
+      tutorHit('t-toan', 0.78),
+      tutorHit('t-ly-khoa', 0.77)
+    ]);
+    mockPrisma.tutorProfile.findMany.mockResolvedValue([
+      tutorRow('t-van', 'Sư phạm Ngữ văn', [{ title: 'Ngữ văn 12', subject: 'Ngữ văn' }]),
+      tutorRow('t-ly', 'Sư phạm Vật lý', []),
+      tutorRow('t-toan', 'Sư phạm Toán', [{ title: 'Toán 12 luyện thi', subject: 'Toán' }]),
+      tutorRow('t-ly-khoa', null, [{ title: 'Ôn thi THPT', subject: 'Vật lý' }])
+    ]);
+
+    const result = await retrieve(
+      makeIntent({ intent: 'find_tutor', slots: { learning_mode: 'any', subject: 'Vật lý', grade_level: 'grade_12' } })
+    );
+
+    expect(result.candidates.map((c) => c.kind === 'tutor' && c.tutor.tutor_id)).toEqual(['t-ly', 't-ly-khoa']);
+    expect(mockPrisma.tutorProfile.findMany.mock.calls[0][0].select).toHaveProperty('courses');
+  });
+});
+
+describe('advisorRetriever — fetchPublicCoursesByPrice (C4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPrisma.course.findMany.mockResolvedValue([]);
+  });
+
+  it('lọc khóa công khai theo khoảng giá (không cần id từ tìm kiếm), rẻ trước, khóa còn chỗ lên trước, giới hạn số thẻ', async () => {
+    mockPrisma.course.findMany.mockResolvedValue([
+      courseRow('c-full', { price: 100000, schedules: [{ booked_count: 5, max_slot: 5 }] }),
+      courseRow('c-a', { price: 200000 }),
+      courseRow('c-b', { price: 300000, type: 'video', schedules: [] }),
+      courseRow('c-c', { price: 450000 })
+    ]);
+
+    const courses = await fetchPublicCoursesByPrice({ learning_mode: 'any', min_price: 100000, max_price: 500000 }, 3);
+
+    const args = mockPrisma.course.findMany.mock.calls[0][0];
+    expect(args.where).toMatchObject({
+      status: 'published',
+      tutor: { verified_status: 'approved', user: { status: 'active' } },
+      price: { gte: 100000, lte: 500000 }
+    });
+    expect(args.where.course_id).toBeUndefined();
+    expect(args.orderBy).toEqual([{ price: 'asc' }, { course_id: 'asc' }]);
+    expect(courses.map((course) => course.course_id)).toEqual(['c-a', 'c-b', 'c-c']);
+    const selectJson = JSON.stringify(args.select);
+    for (const key of FORBIDDEN_KEYS) expect(selectJson).not.toContain(key);
+  });
+
+  it('giữ lọc hình thức học; không có giới hạn giá thì không truy vấn', async () => {
+    await fetchPublicCoursesByPrice({ learning_mode: 'video', max_price: 0 }, 5);
+    expect(mockPrisma.course.findMany.mock.calls[0][0].where).toMatchObject({ type: 'video', price: { lte: 0 } });
+
+    mockPrisma.course.findMany.mockClear();
+    expect(await fetchPublicCoursesByPrice({ learning_mode: 'any' }, 5)).toEqual([]);
+    expect(mockPrisma.course.findMany).not.toHaveBeenCalled();
   });
 });

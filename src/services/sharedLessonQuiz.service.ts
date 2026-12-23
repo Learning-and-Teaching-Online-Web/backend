@@ -341,7 +341,13 @@ export const sharedLessonQuizService = {
     const { courseService } = await import('./course.service');
     await courseService.verifyCourseAccessForUser(userId, userRole, lesson.course_id);
 
-    const isTutorOrAdmin = userRole === 'admin' || userRole === 'tutor';
+    // Chỉ Admin hoặc gia sư CHỦ khóa mới xem đáp án; gia sư khác (vd: học khóa miễn phí) xem như học viên
+    let isTutorOrAdmin = userRole === 'admin';
+    if (!isTutorOrAdmin && userRole === 'tutor') {
+      const { tutorRepository } = await import('../repositories/tutor.repository');
+      const tutor = await tutorRepository.findByUserId(userId);
+      isTutorOrAdmin = Boolean(tutor && tutor.tutor_id === lesson.course.tutor_id);
+    }
     if (
       !isTutorOrAdmin &&
       lesson.approval_status &&

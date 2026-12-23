@@ -3,9 +3,18 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.authController = void 0;
 const auth_service_1 = require("../services/auth.service");
 const env_1 = require("../config/env");
+const jwt_util_1 = require("../utils/jwt.util");
 exports.authController = {
     async signUp(req, res) {
         try {
+            const agreedTerms = req.body?.agreed_terms;
+            if (agreedTerms === false || (agreedTerms !== undefined && typeof agreedTerms !== 'boolean')) {
+                res.status(400).json({
+                    success: false,
+                    error: 'Bạn cần đồng ý với Điều khoản và Chính sách để đăng ký tài khoản.'
+                });
+                return;
+            }
             const result = await auth_service_1.authService.signUp(req.body);
             res.status(201).json({ success: true, message: result.message, data: result });
         }
@@ -80,7 +89,13 @@ exports.authController = {
                     google_signup: 'true',
                     email: result.email,
                     fullName: result.fullName,
-                    googleId: result.googleId || ''
+                    googleId: result.googleId || '',
+                    // Token do server ký, chứng minh thông tin Google đã được xác minh ở callback
+                    signupToken: jwt_util_1.jwtUtil.generateGoogleSignupToken({
+                        email: result.email,
+                        fullName: result.fullName,
+                        googleId: result.googleId || ''
+                    })
                 }).toString();
                 res.redirect(`${env_1.env.frontendUrl}/auth?${queryParams}`);
             }

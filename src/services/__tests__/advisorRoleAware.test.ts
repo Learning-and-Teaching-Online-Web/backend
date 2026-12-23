@@ -60,6 +60,14 @@ describe('buildPurchaseAdvice — theo vai trò', () => {
     ]);
   });
 
+  it('C6: ví 0đ ➜ báo số dư "0đ", không hiện "Miễn phí"', () => {
+    const advice = buildPurchaseAdvice('student', course, snapshot({ wallet_balance: 0 }));
+
+    expect(advice.status).toBe('insufficient_funds');
+    expect(advice.message).toContain('số dư ví của bạn là 0đ');
+    expect(advice.message).not.toContain('Miễn phí');
+  });
+
   it('đã thanh toán khóa đó ➜ báo đã đăng ký, không gợi ý mua lại hay nạp ví', () => {
     const advice = buildPurchaseAdvice('student', course, snapshot({ wallet_balance: 0, owned_course_ids: ['c1'] }));
 

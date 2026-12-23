@@ -854,8 +854,18 @@ export const adminRepository = {
         throw new Error('Payout request not found');
       }
 
-      if (payout.status !== 'pending') {
-        throw new Error('Yêu cầu rút tiền này đã được xử lý trước đó.');
+      // Chuyển trạng thái hợp lệ: pending ➜ processing | completed | failed; processing ➜ completed | failed.
+      // (Trước đây yêu cầu đã chuyển sang processing không thể hoàn tất, tiền gia sư bị tạm giữ vĩnh viễn.)
+      const allowedNext: Record<string, string[]> = {
+        pending: ['processing', 'completed', 'failed'],
+        processing: ['completed', 'failed'],
+      };
+      if (!(allowedNext[payout.status] || []).includes(status)) {
+        throw new Error(
+          payout.status === 'completed' || payout.status === 'failed'
+            ? 'Yêu cầu rút tiền này đã được xử lý trước đó.'
+            : `Không thể chuyển yêu cầu rút tiền từ trạng thái ${payout.status} sang ${status}.`
+        );
       }
 
       const tutor = await tx.tutorProfile.findUnique({
@@ -872,6 +882,19 @@ export const adminRepository = {
       // Nếu đang chờ duyệt thì số tiền đó phải đang nằm trong frozen_balance
       if (!wallet || Number(wallet.frozen_balance) < Number(payout.amount)) {
         throw new Error('Số dư chờ xử lý không hợp lệ hoặc đã bị thay đổi.');
+      }
+
+      // Khóa yêu cầu: chỉ chuyển khi trạng thái chưa bị Admin khác đổi (chống trừ tiền tạm giữ 2 lần)
+      const claim = await tx.payout.updateMany({
+        where: { payout_id: payoutId, status: payout.status },
+        data: {
+          status,
+          processed_by: adminId,
+          processed_at: new Date()
+        }
+      });
+      if (claim.count === 0) {
+        throw new Error('Yêu cầu rút tiền này vừa được xử lý ở nơi khác.');
       }
 
       if (status === 'completed') {
@@ -891,16 +914,7 @@ export const adminRepository = {
         });
       }
 
-      const updatedPayout = await tx.payout.update({
-        where: { payout_id: payoutId },
-        data: {
-          status,
-          processed_by: adminId,
-          processed_at: new Date()
-        }
-      });
-
-      return updatedPayout;
+      return await tx.payout.findUnique({ where: { payout_id: payoutId } });
     });
   }
 };

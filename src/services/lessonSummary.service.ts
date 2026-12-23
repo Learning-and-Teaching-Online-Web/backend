@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -632,13 +634,90 @@ async function analyzeUriWithOptionalChunking(params: {
   return await mergeChunkSummaries(chunkResults, params.lessonTitle);
 }
 
+type HostLookup = NonNullable<LessonSummaryDependencies['lookupImpl']>;
+
+const defaultHostLookup: HostLookup = async (hostname) => await dns.lookup(hostname, { all: true });
+
+/** Địa chỉ loopback / mạng nội bộ / link-local / multicast / không định tuyến công khai. */
+export function isNonPublicIpAddress(address: string): boolean {
+  const ip = address.replace(/^\[|\]$/g, '').toLowerCase();
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isNonPublicIpAddress(mapped[1]);
+
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19))
+    );
+  }
+  if (net.isIPv6(ip)) {
+    return (
+      ip === '::' || ip === '::1' ||
+      /^f[cd][0-9a-f]{2}:/.test(ip) ||      // fc00::/7 (mạng riêng)
+      /^fe[89ab][0-9a-f]:/.test(ip) ||      // fe80::/10 (link-local)
+      ip.startsWith('ff')                    // multicast
+    );
+  }
+  return true;
+}
+
+/**
+ * Chặn SSRF: link video do gia sư nhập chỉ được trỏ tới máy chủ công khai qua http/https
+ * (không cho máy chủ tự gọi vào localhost, mạng nội bộ hay dịch vụ metadata của cloud).
+ */
+export async function assertPublicMediaUrl(rawUrl: string, lookupImpl: HostLookup = defaultHostLookup): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Đường dẫn video không hợp lệ.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Đường dẫn video chỉ hỗ trợ http hoặc https.');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(hostname) ? [{ address: hostname, family: net.isIP(hostname) }] : await lookupImpl(hostname);
+  if (addresses.length === 0 || addresses.some((entry) => isNonPublicIpAddress(entry.address))) {
+    throw new Error('Đường dẫn video trỏ tới địa chỉ nội bộ, không được phép tải về.');
+  }
+  return parsed;
+}
+
+const MAX_MEDIA_REDIRECTS = 5;
+
 async function downloadRemoteMediaToTemp(
   remoteUrl: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  lookupImpl: HostLookup = defaultHostLookup
 ): Promise<LocalTempMediaFile> {
-  const response = await fetchImpl(remoteUrl, {
-    signal: AbortSignal.timeout(60_000)
-  });
+  // Tự theo dõi chuyển hướng để kiểm tra từng đích (tránh link công khai chuyển hướng vào mạng nội bộ)
+  let currentUrl = (await assertPublicMediaUrl(remoteUrl, lookupImpl)).toString();
+  let response: Response | null = null;
+  for (let hop = 0; hop <= MAX_MEDIA_REDIRECTS; hop += 1) {
+    const hopResponse = await fetchImpl(currentUrl, {
+      signal: AbortSignal.timeout(60_000),
+      redirect: 'manual'
+    });
+    const location = hopResponse.headers.get('location');
+    if (hopResponse.status >= 300 && hopResponse.status < 400 && location) {
+      if (hop === MAX_MEDIA_REDIRECTS) {
+        throw new Error('Đường dẫn video chuyển hướng quá nhiều lần.');
+      }
+      currentUrl = (await assertPublicMediaUrl(new URL(location, currentUrl).toString(), lookupImpl)).toString();
+      continue;
+    }
+    response = hopResponse;
+    break;
+  }
+  if (!response) {
+    throw new Error('Đường dẫn video chuyển hướng quá nhiều lần.');
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -669,15 +748,28 @@ async function downloadRemoteMediaToTemp(
     `lesson-ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
   );
 
-  const arrayBuffer = await response.arrayBuffer();
-  if (arrayBuffer.byteLength === 0) {
-    throw new Error('Tệp video tải về bị rỗng.');
+  // Ghi thẳng ra file theo từng đoạn (trước đây nạp cả video tới 2 GB vào RAM ➜ có thể làm sập server)
+  let totalBytes = 0;
+  const fileHandle = await fs.open(tempFilePath, 'w');
+  try {
+    if (response.body) {
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        totalBytes += chunk.byteLength;
+        if (totalBytes > MAX_GEMINI_FILE_BYTES) {
+          throw new Error('Dung lượng video vượt quá giới hạn tối đa 2 GB của Gemini Files API.');
+        }
+        await fileHandle.write(chunk);
+      }
+    }
+    if (totalBytes === 0) {
+      throw new Error('Tệp video tải về bị rỗng.');
+    }
+  } catch (error) {
+    await fileHandle.close().catch(() => undefined);
+    await fs.unlink(tempFilePath).catch(() => undefined);
+    throw error;
   }
-  if (arrayBuffer.byteLength > MAX_GEMINI_FILE_BYTES) {
-    throw new Error('Dung lượng video vượt quá giới hạn tối đa 2 GB của Gemini Files API.');
-  }
-
-  await fs.writeFile(tempFilePath, Buffer.from(arrayBuffer));
+  await fileHandle.close();
   return {
     filePath: tempFilePath,
     mimeType,
@@ -779,6 +871,41 @@ async function summarizeViaGeminiFilesApi(
   }
 }
 
+class SupersededSummaryJobError extends Error {
+  constructor() {
+    super('Bài học đã được cập nhật (đổi video, sửa tay hoặc tạo lại tóm tắt) trong lúc AI đang chạy nên kết quả này không được lưu.');
+    this.name = 'SupersededSummaryJobError';
+  }
+}
+
+function buildActiveSummaryJobWhere(lessonId: string, expectedVideoUrl?: string): Prisma.CourseLessonWhereInput {
+  return {
+    lesson_id: lessonId,
+    summary_status: 'processing',
+    ...(typeof expectedVideoUrl === 'string' ? { video_url: expectedVideoUrl } : {})
+  };
+}
+
+export const INTERRUPTED_SUMMARY_MESSAGE =
+  'Tiến trình tóm tắt AI bị gián đoạn do máy chủ khởi động lại. Vui lòng bấm tạo lại tóm tắt.';
+
+/**
+ * Tiến trình tóm tắt chạy nền trong bộ nhớ của server: khi server khởi động lại, mọi bài đang "processing"
+ * không còn ai xử lý ➜ chuyển sang "failed" để gia sư bấm tạo lại được (trước đây kẹt "đang xử lý" vĩnh viễn).
+ * Gọi 1 lần khi server khởi động.
+ */
+export async function recoverInterruptedLessonSummaries(): Promise<number> {
+  const result = await prisma.courseLesson.updateMany({
+    where: { summary_status: 'processing' },
+    data: {
+      summary_status: 'failed',
+      summary_error: INTERRUPTED_SUMMARY_MESSAGE,
+      summary_updated_at: new Date()
+    }
+  });
+  return result.count;
+}
+
 export const lessonSummaryService = {
   extractYouTubeVideoId,
   buildVideoChunks,
@@ -839,7 +966,7 @@ export const lessonSummaryService = {
           }
         } else {
           sourceMode = 'remote_video_url';
-          const downloadedTemp = await downloadRemoteMediaToTemp(videoUrl, fetchImpl);
+          const downloadedTemp = await downloadRemoteMediaToTemp(videoUrl, fetchImpl, deps?.lookupImpl);
           generatedOutput = await summarizeViaGeminiFilesApi(downloadedTemp, {
             lessonTitle: input.title,
             durationSeconds: input.durationSeconds,
@@ -854,8 +981,10 @@ export const lessonSummaryService = {
       const aiSummary = toSummaryData(generatedOutput);
       const updatedAt = new Date();
 
-      await prisma.courseLesson.update({
-        where: { lesson_id: lessonId },
+      // Chỉ lưu nếu yêu cầu tóm tắt này vẫn còn hiệu lực: bài học vẫn đang "processing" và chưa đổi video.
+      // (Nếu gia sư đã sửa tay bản tóm tắt / đổi video trong lúc AI chạy thì bỏ kết quả cũ, không ghi đè.)
+      const saved = await prisma.courseLesson.updateMany({
+        where: buildActiveSummaryJobWhere(lessonId, input.expectedVideoUrl),
         data: {
           summary_status: 'completed',
           ai_summary: aiSummary as unknown as Prisma.InputJsonValue,
@@ -866,6 +995,9 @@ export const lessonSummaryService = {
           updated_at: updatedAt
         }
       });
+      if (saved.count === 0) {
+        throw new SupersededSummaryJobError();
+      }
 
       return {
         lesson_id: lessonId,
@@ -882,9 +1014,23 @@ export const lessonSummaryService = {
         error instanceof Error ? error.message : 'Lỗi không xác định khi tạo tóm tắt AI cho bài học.';
       const updatedAt = new Date();
 
+      if (error instanceof SupersededSummaryJobError) {
+        console.warn(`[lessonSummaryService] Bỏ kết quả tóm tắt cũ của bài ${lessonId}: ${errorMessage}`);
+        return {
+          lesson_id: lessonId,
+          summary_status: 'failed',
+          ai_summary: null,
+          transcript: null,
+          summary_model: null,
+          summary_error: errorMessage,
+          summary_updated_at: updatedAt,
+          source_mode: 'failed'
+        };
+      }
+
       try {
-        await prisma.courseLesson.update({
-          where: { lesson_id: lessonId },
+        await prisma.courseLesson.updateMany({
+          where: buildActiveSummaryJobWhere(lessonId, input.expectedVideoUrl),
           data: {
             summary_status: 'failed',
             summary_error: errorMessage,

@@ -93,5 +93,6 @@ export const env = {
     zalopayRedirectUrl:
         (process.env.ZALOPAY_REDIRECT_URL || '').trim() ||
         `${(process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '')}/payment/zalopay-return`,
-    enableMockDeposit: (process.env.ENABLE_MOCK_DEPOSIT || 'true').trim().toLowerCase() !== 'false',
+    // Nạp tiền ảo chỉ bật khi đặt rõ ENABLE_MOCK_DEPOSIT=true (mặc định tắt để không lọt lên môi trường thật)
+    enableMockDeposit: (process.env.ENABLE_MOCK_DEPOSIT || 'false').trim().toLowerCase() === 'true',
 };

@@ -4,6 +4,7 @@ exports.tutorRepository = void 0;
 const prisma_1 = require("../config/prisma");
 const supabase_1 = require("../config/supabase");
 const client_1 = require("@prisma/client");
+const transactionLabel_util_1 = require("../utils/transactionLabel.util");
 function mapGradeIdsToEnums(ids) {
     if (!Array.isArray(ids))
         return [];
@@ -24,7 +25,7 @@ function formatTutorUser(tutor) {
     if (!tutor)
         return tutor;
     const rawName = tutor.full_name;
-    const displayName = (rawName && rawName !== 'Người dùng') ? rawName : (tutor.user?.email ? tutor.user.email.split('@')[0] : 'Giảng viên');
+    const displayName = (rawName && rawName !== 'Người dùng') ? rawName : (tutor.user?.email ? tutor.user.email.split('@')[0] : 'Gia sư');
     tutor.full_name = displayName;
     if (tutor.user) {
         tutor.user.full_name = displayName;
@@ -32,6 +33,27 @@ function formatTutorUser(tutor) {
         tutor.user.phone = tutor.phone || null;
     }
     return tutor;
+}
+/**
+ * Dữ liệu gia sư trả về cho API công khai (không cần đăng nhập):
+ * bỏ số điện thoại, ảnh CCCD, ghi chú nội bộ của Admin, email đăng nhập,
+ * và thông tin liên hệ của học viên trong danh sách lớp offline.
+ */
+function toPublicTutor(tutor) {
+    if (!tutor)
+        return tutor;
+    const { phone: _phone, id_card_front_url: _idCard, admin_note: _adminNote, ...rest } = tutor;
+    if (rest.user) {
+        const { email: _email, phone: _userPhone, ...publicUser } = rest.user;
+        rest.user = publicUser;
+    }
+    if (Array.isArray(rest.offline_classes)) {
+        rest.offline_classes = rest.offline_classes.map((cls) => {
+            const { phone: _p, email: _e, student_id: _sid, ...publicCls } = cls || {};
+            return publicCls;
+        });
+    }
+    return rest;
 }
 exports.tutorRepository = {
     async findByUserId(userId) {
@@ -92,6 +114,7 @@ exports.tutorRepository = {
                     include: {
                         student: {
                             select: {
+                                student_code: true,
                                 full_name: true,
                                 avatar_url: true
                             }
@@ -104,6 +127,7 @@ exports.tutorRepository = {
                     include: {
                         student: {
                             select: {
+                                student_code: true,
                                 full_name: true,
                                 avatar_url: true
                             }
@@ -118,7 +142,7 @@ exports.tutorRepository = {
             console.error('Error fetching offline classes for tutor:', err);
             result.offline_classes = [];
         }
-        return result;
+        return toPublicTutor(result);
     },
     async findAll() {
         const data = await prisma_1.prisma.tutorProfile.findMany({
@@ -137,7 +161,7 @@ exports.tutorRepository = {
                 }
             }
         });
-        return (data || []).map(formatTutorUser);
+        return (data || []).map((t) => toPublicTutor(formatTutorUser(t)));
     },
     // Calculate statistics for the Tutor Dashboard
     async getStats(tutorId) {
@@ -208,12 +232,13 @@ exports.tutorRepository = {
             if (b.student?.user) {
                 b.student.user.full_name = b.student.full_name || '';
                 b.student.user.avatar_url = b.student.avatar_url || null;
+                b.student.user.student_code = b.student.student_code || null;
             }
             return b;
         });
     },
     // Update a student booking status and optionally lock schedule
-    async updateBookingStatus(bookingId, status) {
+    async updateBookingStatus(bookingId, status, tutorId) {
         const booking = await prisma_1.prisma.booking.findUnique({
             where: { booking_id: bookingId },
             include: {
@@ -222,12 +247,21 @@ exports.tutorRepository = {
         });
         if (!booking)
             throw new Error('Không tìm thấy lượt đặt lớp này');
+        // Chỉ gia sư sở hữu khóa học mới được duyệt/hủy lượt đặt lớp
+        if (!tutorId || booking.course?.tutor_id !== tutorId) {
+            throw new Error('Bạn không có quyền cập nhật lượt đặt lớp này');
+        }
+        // Trạng thái không đổi: không cập nhật lại để tránh cộng/trừ booked_count nhiều lần
+        if (booking.status === status) {
+            return booking;
+        }
         // Update booking status
         const updatedBooking = await prisma_1.prisma.booking.update({
             where: { booking_id: bookingId },
             data: { status }
         });
-        // If confirmed, make sure schedule is booked and update tutor wallet balance
+        // Tiền học phí chỉ được cộng vào ví gia sư ở bước thanh toán (bookingService.payBooking / ZaloPay),
+        // việc duyệt đơn không được cộng thêm tiền.
         if (status === 'confirmed') {
             if (booking.schedule_id) {
                 await prisma_1.prisma.courseSchedule.update({
@@ -235,32 +269,8 @@ exports.tutorRepository = {
                     data: { booked_count: { increment: 1 } }
                 });
             }
-            // Credit wallet of tutor (fetch tutor user_id first)
-            const tutor = await prisma_1.prisma.tutorProfile.findUnique({
-                where: { tutor_id: booking.course.tutor_id },
-                select: { user_id: true }
-            });
-            if (tutor) {
-                const netAmount = Number(booking.total_amount) * 0.9;
-                // Find or create wallet
-                await prisma_1.prisma.wallet.upsert({
-                    where: { user_id: tutor.user_id },
-                    create: { user_id: tutor.user_id, balance: netAmount },
-                    update: { balance: { increment: netAmount } }
-                });
-                // Insert mock transaction for learning payment
-                await prisma_1.prisma.transaction.create({
-                    data: {
-                        booking_id: bookingId,
-                        user_id: tutor.user_id,
-                        amount: netAmount,
-                        status: 'success',
-                        payment_method: 'wallet'
-                    }
-                });
-            }
         }
-        else if (status === 'cancelled') {
+        else if (status === 'cancelled' && booking.status === 'confirmed') {
             if (booking.schedule_id) {
                 await prisma_1.prisma.courseSchedule.update({
                     where: { schedule_id: booking.schedule_id },
@@ -302,6 +312,7 @@ exports.tutorRepository = {
             if (r.student?.user) {
                 r.student.user.full_name = r.student.full_name || '';
                 r.student.user.avatar_url = r.student.avatar_url || null;
+                r.student.user.student_code = r.student.student_code || null;
             }
             return r;
         });
@@ -314,6 +325,11 @@ exports.tutorRepository = {
         // Get course enrollment transactions
         const walletTransactions = await prisma_1.prisma.transaction.findMany({
             where: { user_id: userId },
+            include: {
+                offline_class_payment: {
+                    select: { type: true }
+                }
+            },
             orderBy: { created_at: 'desc' }
         });
         // Get payouts
@@ -324,23 +340,45 @@ exports.tutorRepository = {
         // Format transaction structure to align with UI expectations
         const formattedTransactions = [
             ...walletTransactions.map((tx) => {
-                const desc = tx.description || '';
-                const isExpense = desc.toLowerCase().includes('phí nhận lớp');
+                const label = (0, transactionLabel_util_1.resolveTransactionLabel)({
+                    category: tx.category,
+                    direction: tx.direction,
+                    description: tx.description,
+                    status: tx.status,
+                    payment_method: tx.payment_method,
+                    booking_id: tx.booking_id,
+                    userRole: 'tutor',
+                    offlinePaymentType: tx.offline_class_payment?.type,
+                    zalopayCallbackData: tx.zalopay_callback_data
+                });
+                const isExpense = label.direction === 'debit';
                 return {
                     transaction_id: tx.transaction_id,
                     type: (isExpense ? 'expense' : 'earning'),
+                    category: label.category,
+                    direction: label.direction,
                     amount: Number(tx.amount),
-                    status: tx.status === 'success' ? 'success' : tx.status === 'pending' ? 'pending' : 'failed',
+                    payment_method: tx.payment_method || 'wallet',
+                    zalopay_order_id: tx.zalopay_order_id || null,
+                    zalopay_trans_id: tx.zalopay_trans_id || null,
+                    status: (tx.status === 'success' || tx.status === 'refunded') ? tx.status : tx.status === 'pending' ? 'pending' : 'failed',
                     description: tx.description || 'Học phí nhận từ học sinh',
+                    paid_at: tx.paid_at || null,
                     created_at: tx.created_at
                 };
             }),
             ...payouts.map((po) => ({
                 transaction_id: po.payout_id,
                 type: 'withdrawal',
+                category: 'withdrawal',
+                direction: 'debit',
                 amount: Number(po.amount),
+                payment_method: 'wallet',
+                zalopay_order_id: null,
+                zalopay_trans_id: null,
                 status: po.status === 'completed' ? 'success' : po.status === 'pending' ? 'pending' : 'failed',
                 description: `Rút tiền về ${po.bank_name || 'Ngân hàng'} (${po.bank_account || ''})`,
+                paid_at: po.processed_at || null,
                 created_at: po.created_at
             }))
         ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -351,25 +389,38 @@ exports.tutorRepository = {
     },
     // Create a withdrawal payout request
     async withdrawFunds(userId, tutorId, amount, bankName, bankAccount) {
-        const wallet = await prisma_1.prisma.wallet.findUnique({
-            where: { user_id: userId }
-        });
-        if (!wallet || Number(wallet.balance) < amount) {
-            throw new Error('Số dư ví không đủ để rút số tiền này.');
-        }
-        // Create payout record
-        const payout = await prisma_1.prisma.payout.create({
-            data: {
-                tutor_id: tutorId,
-                amount: amount,
-                period_start: new Date(),
-                period_end: new Date(),
-                bank_name: bankName,
-                bank_account: bankAccount,
-                status: 'pending'
+        return await prisma_1.prisma.$transaction(async (tx) => {
+            // Kiểm tra trạng thái tài khoản từ DB (JWT không biết tài khoản vừa bị khóa)
+            const owner = await tx.user.findUnique({
+                where: { user_id: userId },
+                select: { status: true }
+            });
+            if (!owner || owner.status !== 'active') {
+                throw new Error('Tài khoản đang bị khóa, tạm thời không thể rút tiền. Vui lòng liên hệ quản trị viên.');
             }
+            // Trừ tiền có điều kiện (balance >= amount) trong 1 câu lệnh để tránh rút trùng/đua với thu hồi tiền
+            const debited = await tx.wallet.updateMany({
+                where: { user_id: userId, balance: { gte: amount } },
+                data: {
+                    balance: { decrement: amount },
+                    frozen_balance: { increment: amount }
+                }
+            });
+            if (debited.count !== 1) {
+                throw new Error('Số dư ví không đủ để rút số tiền này.');
+            }
+            // Tạo lệnh rút tiền (Payout)
+            const payout = await tx.payout.create({
+                data: {
+                    tutor_id: tutorId,
+                    amount: amount,
+                    bank_name: bankName,
+                    bank_account: bankAccount,
+                    status: 'pending'
+                }
+            });
+            return payout;
         });
-        return payout;
     },
     // Get tutor profile with certificates and grades
     async getMyProfile(userId) {
@@ -453,6 +504,10 @@ exports.tutorRepository = {
         }
         if (data.teaching_mode !== undefined || data.teachingMode !== undefined) {
             updatePayload.teaching_mode = data.teaching_mode || data.teachingMode;
+        }
+        if (tutor.verified_status === 'rejected') {
+            updatePayload.verified_status = 'pending';
+            updatePayload.admin_note = null;
         }
         // Xử lý lưu các khối lớp nhận dạy vào mảng grade_levels (GradeLevel[])
         const gradeIds = data.grade_ids || (Array.isArray(data.grades) ? data.grades : undefined);
@@ -552,6 +607,11 @@ exports.tutorRepository = {
                 status: 'pending'
             }
         });
+        // Reset profile status to pending if previously rejected when adding a new certificate
+        await prisma_1.prisma.tutorProfile.updateMany({
+            where: { tutor_id: tutorId, verified_status: 'rejected' },
+            data: { verified_status: 'pending', admin_note: null }
+        });
         return cert;
     },
     // Delete certificate
@@ -566,8 +626,79 @@ exports.tutorRepository = {
         });
         return true;
     },
-    // Get ClassSessions (Tạm thời không dùng)
-    async getClassSessions(_tutorId) {
-        return [];
+    // Get ClassSessions from course_schedules for Tutor SchedulesTab
+    async getClassSessions(tutorId) {
+        const schedules = await prisma_1.prisma.courseSchedule.findMany({
+            where: {
+                course: {
+                    tutor_id: tutorId,
+                    type: 'online',
+                    status: { not: 'archived' }
+                }
+            },
+            include: {
+                course: {
+                    select: {
+                        course_id: true,
+                        title: true,
+                        bookings: {
+                            where: {
+                                status: { in: ['confirmed', 'completed'] }
+                            },
+                            include: {
+                                student: {
+                                    select: {
+                                        student_id: true,
+                                        student_code: true,
+                                        full_name: true,
+                                        user: {
+                                            select: { email: true }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            orderBy: [
+                { start_time: 'asc' },
+                { session_number: 'asc' }
+            ]
+        });
+        return schedules.map((s) => {
+            const activeBookings = s.course?.bookings || [];
+            const students = Array.from(new Set(activeBookings.map((b) => b.student?.full_name || b.student?.user?.email || 'Học viên')));
+            const uniqueStudentDetails = new Map();
+            for (const b of activeBookings) {
+                const st = b.student;
+                if (!st)
+                    continue;
+                const key = st.student_id || st.student_code || st.user?.email || st.full_name || 'student';
+                if (!uniqueStudentDetails.has(key)) {
+                    uniqueStudentDetails.set(key, {
+                        student_code: st.student_code ?? null,
+                        full_name: st.full_name || st.user?.email || 'Học viên'
+                    });
+                }
+            }
+            return {
+                session_id: s.schedule_id,
+                schedule_id: s.schedule_id,
+                course_id: s.course_id,
+                course_title: s.course?.title || 'Khóa học',
+                session_number: s.session_number,
+                title: s.title || `Buổi ${s.session_number || 1}`,
+                scheduled_start: s.start_time,
+                scheduled_end: s.end_time,
+                room_id: s.room_id,
+                status: s.status,
+                booked_count: s.booked_count ?? activeBookings.length,
+                max_slot: s.max_slot ?? 1,
+                students,
+                student_details: Array.from(uniqueStudentDetails.values()),
+                student_name: students.length > 0 ? students.join(', ') : 'Chưa có học viên'
+            };
+        });
     }
 };

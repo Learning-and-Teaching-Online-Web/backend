@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
-import { createRateLimiter, getRateLimitKey, resetRateLimits } from '../rateLimit.middleware';
+import { createRateLimiter, getRateLimitKey, loginEmailRateLimit, loginIpRateLimit, resetRateLimits } from '../rateLimit.middleware';
 
 function mockRes() {
   const json = vi.fn();
@@ -88,5 +88,35 @@ describe('getRateLimitKey', () => {
   it('ưu tiên user, không có thì dùng IP', () => {
     expect(getRateLimitKey(mockReq({ user_id: 'u1' }))).toBe('u:u1');
     expect(getRateLimitKey(mockReq(undefined, '3.3.3.3'))).toBe('ip:3.3.3.3');
+  });
+});
+
+describe('N6: giới hạn đăng nhập', () => {
+  const loginReq = (email: string, ip: string) => ({ ip, body: { email } }) as unknown as Request;
+
+  it('chặn sau 10 lần thử cùng một email, kể cả đổi IP và viết hoa/thường khác nhau', () => {
+    for (let i = 0; i < 10; i++) {
+      expect(hit(loginEmailRateLimit, loginReq(i % 2 ? 'Victim@Mail.com' : 'victim@mail.com', `10.0.0.${i}`)).next).toHaveBeenCalled();
+    }
+    const blocked = hit(loginEmailRateLimit, loginReq('victim@mail.com', '10.0.0.99'));
+    expect(blocked.next).not.toHaveBeenCalled();
+    expect(blocked.status).toHaveBeenCalledWith(429);
+    // Email khác không bị ảnh hưởng
+    expect(hit(loginEmailRateLimit, loginReq('other@mail.com', '10.0.0.99')).next).toHaveBeenCalled();
+  });
+
+  it('chặn sau 30 lần thử từ cùng một IP và mở lại sau 15 phút', () => {
+    for (let i = 0; i < 30; i++) {
+      expect(hit(loginIpRateLimit, loginReq(`user${i}@mail.com`, '2.2.2.2')).next).toHaveBeenCalled();
+    }
+    expect(hit(loginIpRateLimit, loginReq('x@mail.com', '2.2.2.2')).status).toHaveBeenCalledWith(429);
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+    expect(hit(loginIpRateLimit, loginReq('x@mail.com', '2.2.2.2')).next).toHaveBeenCalled();
+  });
+
+  it('không có email trong body thì bỏ qua giới hạn theo email (để controller trả lỗi thiếu dữ liệu)', () => {
+    for (let i = 0; i < 20; i++) {
+      expect(hit(loginEmailRateLimit, { ip: '3.3.3.3', body: {} } as unknown as Request).next).toHaveBeenCalled();
+    }
   });
 });

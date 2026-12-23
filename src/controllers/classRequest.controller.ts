@@ -19,6 +19,14 @@ import {
   type TutorApplicationSnapshot,
 } from '../utils/offlineClassReapply.util';
 
+
+/** Lỗi nội bộ khi thanh toán ví cho lớp offline bị từ chối trong transaction. */
+class WalletPaymentConflictError extends Error {
+  constructor(public readonly reason: 'already_paid' | 'insufficient_balance') {
+    super(reason);
+  }
+}
+
 export function mapToGradeLevel(val: any): GradeLevel | null {
   if (!val) return null;
   const str = String(val).trim();
@@ -102,6 +110,13 @@ function formatClassRequestResponse(cls: any, extraTutorMap?: Map<string, any>) 
     selected_tutor_code: selCode,
     selected_tutor: selectedTutor,
   };
+}
+
+/** Bỏ thông tin liên hệ riêng tư của học viên khỏi dữ liệu trả về cho API công khai. */
+function hideClassRequestContact<T extends Record<string, any>>(cls: T): T {
+  if (!cls) return cls;
+  const selectedTutor = cls.selected_tutor ? { ...cls.selected_tutor, phone: undefined } : cls.selected_tutor;
+  return { ...cls, phone: undefined, email: undefined, student_id: undefined, selected_tutor: selectedTutor };
 }
 
 function formatOfflineClassResponse(cls: any, extraSubjectName?: string) {
@@ -261,12 +276,19 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
     ? faultPartyOverride
     : await determineFaultParty(studentPayment, tutorPayment);
 
+  // Khóa lớp trước: chỉ một lượt xử lý (job tự động, Admin, gia sư hủy nhận lớp) chuyển được lớp
+  // ra khỏi WAITING_PAYMENT. Lượt chạy song song còn lại dừng ở đây, không hoàn tiền lần 2.
+  const classClaim = await (prisma as any).classRequest.updateMany({
+    where: { request_id: classRequestId, status: 'WAITING_PAYMENT' },
+    data: faultParty === 'STUDENT'
+      ? { status: 'EXPIRED' }
+      : { status: 'OPEN', selected_tutor_code: null, payment_deadline: null },
+  });
+  if (classClaim.count === 0) return null;
+
   if (faultParty === 'STUDENT') {
     if (studentPayment) {
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: studentPayment.payment_id },
-        data: { status: 'EXPIRED' },
-      });
+      await expireEscrowPaymentIfUnchanged(studentPayment);
     }
     if (tutorPayment && tutorPayment.status === 'PAID') {
       const refundAmt = Number(tutorPayment.paid_amount || tutorPayment.required_amount || 0);
@@ -279,38 +301,15 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
         tutorUserId = approvedApp?.tutor?.user_id || null;
       }
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: tutorPayment.payment_id },
-        data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+      await refundEscrowPaymentOnce({
+        paymentId: tutorPayment.payment_id,
+        userId: tutorUserId,
+        amount: refundAmt,
+        description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Học viên trễ hạn nộp học phí`,
+        logTag: 'resolveEscrowExpiration',
       });
-
-      if (tutorUserId) {
-        await (prisma as any).wallet.upsert({
-          where: { user_id: tutorUserId },
-          update: { balance: { increment: refundAmt }, updated_at: new Date() },
-          create: { user_id: tutorUserId, balance: refundAmt, currency: 'VND' },
-        });
-
-        await (prisma as any).transaction.create({
-          data: {
-            user_id: tutorUserId,
-            amount: refundAmt,
-            payment_method: 'wallet',
-            category: 'refund',
-            direction: 'credit',
-            description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Học viên trễ hạn nộp học phí`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        });
-      } else {
-        console.error(`[resolveEscrowExpiration] Cannot resolve tutorUserId for refunding tutorPayment ${tutorPayment.payment_id}`);
-      }
     } else if (tutorPayment) {
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: tutorPayment.payment_id },
-        data: { status: 'EXPIRED' },
-      });
+      await expireEscrowPaymentIfUnchanged(tutorPayment);
     }
 
     await (prisma as any).classApplication.updateMany({
@@ -318,18 +317,14 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
       data: { status: 'EXPIRED' },
     });
 
-    const updated = await (prisma as any).classRequest.update({
+    const updated = await (prisma as any).classRequest.findUnique({
       where: { request_id: classRequestId },
-      data: { status: 'EXPIRED' },
     });
 
     return { updated, message: 'Đã xử lý trễ hạn phía Học viên. Lớp chuyển sang EXPIRED đóng vĩnh viễn.', faultParty };
   } else {
     if (tutorPayment) {
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: tutorPayment.payment_id },
-        data: { status: 'EXPIRED' },
-      });
+      await expireEscrowPaymentIfUnchanged(tutorPayment);
     }
 
     if (studentPayment && studentPayment.status === 'PAID') {
@@ -353,33 +348,13 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
         }
       }
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: studentPayment.payment_id },
-        data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+      await refundEscrowPaymentOnce({
+        paymentId: studentPayment.payment_id,
+        userId: studentUserId,
+        amount: refundAmt,
+        description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp`,
+        logTag: 'resolveEscrowExpiration',
       });
-
-      if (studentUserId) {
-        await (prisma as any).wallet.upsert({
-          where: { user_id: studentUserId },
-          update: { balance: { increment: refundAmt }, updated_at: new Date() },
-          create: { user_id: studentUserId, balance: refundAmt, currency: 'VND' },
-        });
-
-        await (prisma as any).transaction.create({
-          data: {
-            user_id: studentUserId,
-            amount: refundAmt,
-            payment_method: 'wallet',
-            category: 'refund',
-            direction: 'credit',
-            description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${classRequest.class_code || classRequestId.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp`,
-            status: 'success',
-            paid_at: new Date(),
-          },
-        });
-      } else {
-        console.error(`[resolveEscrowExpiration] Cannot resolve studentUserId for refunding studentPayment ${studentPayment.payment_id}`);
-      }
     }
 
     await (prisma as any).classApplication.updateMany({
@@ -387,13 +362,69 @@ export async function resolveEscrowExpiration(classRequestId: string, faultParty
       data: { status: faultPartyOverride === 'TUTOR' ? 'CANCELLED' : 'EXPIRED' },
     });
 
-    const updated = await (prisma as any).classRequest.update({
+    const updated = await (prisma as any).classRequest.findUnique({
       where: { request_id: classRequestId },
-      data: { status: 'OPEN', selected_tutor_code: null, payment_deadline: null },
     });
 
     return { updated, message: 'Đã xử lý hủy/trễ hạn phía Gia sư. Lớp quay lại trạng thái OPEN và đã hoàn 100% tiền học phí về ví Học viên.', faultParty };
   }
+}
+
+/**
+ * Hoàn tiền một khoản giữ chỗ đúng 1 lần: trong cùng transaction chỉ chuyển PAID -> REFUNDED khi khoản tiền
+ * vẫn đang PAID, rồi mới cộng ví. Trả về false nếu khoản tiền đã được xử lý ở nơi khác (không cộng thêm).
+ * Không xác định được người nhận: vẫn đánh dấu REFUNDED như trước (job quét bù sẽ hoàn sau).
+ */
+export async function refundEscrowPaymentOnce(params: {
+  paymentId: string;
+  userId: string | null;
+  amount: number;
+  description: string;
+  logTag: string;
+}): Promise<boolean> {
+  const { paymentId, userId, amount, description, logTag } = params;
+  const refunded = await (prisma as any).$transaction(async (tx: any) => {
+    const claim = await tx.offlineClassPayment.updateMany({
+      where: { payment_id: paymentId, status: 'PAID' },
+      data: { status: 'REFUNDED', refunded_amount: amount, refunded_at: new Date() },
+    });
+    if (claim.count === 0) return false;
+    if (!userId) return true;
+
+    await tx.wallet.upsert({
+      where: { user_id: userId },
+      update: { balance: { increment: amount }, updated_at: new Date() },
+      create: { user_id: userId, balance: amount, currency: 'VND' },
+    });
+    await tx.transaction.create({
+      data: {
+        user_id: userId,
+        amount,
+        payment_method: 'wallet',
+        category: 'refund',
+        direction: 'credit',
+        description,
+        status: 'success',
+        paid_at: new Date(),
+      },
+    });
+    return true;
+  });
+
+  if (!refunded) {
+    console.warn(`[${logTag}] Payment ${paymentId} đã được xử lý ở nơi khác, bỏ qua hoàn tiền.`);
+  } else if (!userId) {
+    console.error(`[${logTag}] Cannot resolve payer user for refunding payment ${paymentId}`);
+  }
+  return refunded;
+}
+
+/** Chuyển khoản tiền sang EXPIRED chỉ khi nó vẫn ở trạng thái đã đọc (không ghi đè khoản vừa được thanh toán/hoàn). */
+async function expireEscrowPaymentIfUnchanged(payment: { payment_id: string; status: string }) {
+  await (prisma as any).offlineClassPayment.updateMany({
+    where: { payment_id: payment.payment_id, status: payment.status },
+    data: { status: 'EXPIRED' },
+  });
 }
 
 export const classRequestController = {
@@ -567,7 +598,8 @@ export const classRequestController = {
         }),
       ]);
 
-      const formattedItems = items.map((cls: any) => formatClassRequestResponse(cls));
+      // Danh sách công khai: không trả số điện thoại / email của học viên
+      const formattedItems = items.map((cls: any) => hideClassRequestContact(formatClassRequestResponse(cls)));
 
       return res.json({
         total,
@@ -642,16 +674,32 @@ export const classRequestController = {
             const sub = await (prisma as any).subject.findUnique({ where: { subject_id: offlineClass.subject_id } });
             if (sub) extraSubName = sub.name;
           }
-          return res.json({
-            data: {
-              ...formatOfflineClassResponse(offlineClass, extraSubName),
-              is_active_offline_class: true,
-              tutor: offlineClass.tutor,
-              student: offlineClass.student,
-              payments: offlineClass.payments,
-              refund_tickets: offlineClass.refund_tickets,
-            },
-          });
+          const offlineData = {
+            ...formatOfflineClassResponse(offlineClass, extraSubName),
+            is_active_offline_class: true,
+            tutor: offlineClass.tutor,
+            student: offlineClass.student,
+            payments: offlineClass.payments,
+            refund_tickets: offlineClass.refund_tickets,
+          };
+          // API công khai: chỉ Admin mới xem được thông tin liên hệ, thanh toán và yêu cầu hoàn tiền
+          if ((req as any).user?.role !== 'admin') {
+            return res.json({
+              data: {
+                ...offlineData,
+                phone: undefined,
+                email: undefined,
+                assigned_tutor: offlineClass.tutor ? { full_name: offlineClass.tutor.full_name } : undefined,
+                tutor: offlineClass.tutor
+                  ? { tutor_id: offlineClass.tutor.tutor_id, full_name: offlineClass.tutor.full_name, avatar_url: offlineClass.tutor.avatar_url }
+                  : offlineClass.tutor,
+                student: offlineClass.student ? { full_name: offlineClass.student.full_name } : offlineClass.student,
+                payments: undefined,
+                refund_tickets: undefined,
+              },
+            });
+          }
+          return res.json({ data: offlineData });
         }
 
         return res.status(404).json({ message: 'Không tìm thấy thông tin lớp học.' });
@@ -685,10 +733,12 @@ export const classRequestController = {
 
       return res.json({
         data: {
-          ...formatClassRequestResponse(classRequest, selTutorMap),
+          ...(isAdmin
+            ? formatClassRequestResponse(classRequest, selTutorMap)
+            : hideClassRequestContact(formatClassRequestResponse(classRequest, selTutorMap))),
           is_active_offline_class: false,
           applications: sanitizedApplications,
-          payments: classRequest.payments,
+          payments: isAdmin ? classRequest.payments : undefined,
         },
       });
     } catch (error: any) {
@@ -1192,6 +1242,9 @@ export const classRequestController = {
       if (action === 'DECLINE') {
         if (classRequest.status === 'WAITING_PAYMENT') {
           const resEscrow = await resolveEscrowExpiration(classRequest.request_id, 'TUTOR');
+          if (!resEscrow) {
+            return res.status(409).json({ message: 'Lớp học vừa được xử lý ở nơi khác, vui lòng tải lại trang.' });
+          }
           return res.json({
             message: 'Bạn đã từ chối nhận lớp chỉ định. Hệ thống đã hoàn 100% học phí về ví Học viên và chuyển bài đăng sang công khai (OPEN).',
             data: formatClassRequestResponse(resEscrow?.updated || classRequest),
@@ -1383,6 +1436,16 @@ export const classRequestController = {
       const salary = Number(existingClass.class_salary || 0);
       const commissionAmount = computePercentAmount(salary, policy.commissionRatePercent);
 
+      // Khoản tiền đã đóng của lượt giao trước: học phí học viên vẫn dùng tiếp; phí nhận lớp của gia sư cũ
+      // phải hoàn lại (nếu không sẽ bị kẹt, và lớp có thể kích hoạt cho gia sư mới dù gia sư mới chưa đóng phí).
+      const paidPayments = await (prisma as any).offlineClassPayment.findMany({
+        where: { class_request_id: existingClass.request_id, status: 'PAID' },
+      });
+      const studentAlreadyPaid = paidPayments.some((p: any) => p.type === 'STUDENT_TUITION');
+      const paidTutorFees = paidPayments.filter((p: any) => p.type === 'TUTOR_PLACEMENT_FEE');
+      const newTutorAlreadyPaid = paidTutorFees.some((p: any) => p.payer_user_id === tutorUserId);
+      const oldTutorFeesToRefund = paidTutorFees.filter((p: any) => p.payer_user_id !== tutorUserId);
+
       const [updatedClass] = await (prisma as any).$transaction([
         (prisma as any).classRequest.update({
           where: { request_id: existingClass.request_id },
@@ -1428,25 +1491,60 @@ export const classRequestController = {
                 },
               }),
             ]),
-        (prisma as any).offlineClassPayment.create({
-          data: {
-            class_request_id: existingClass.request_id,
-            payer_user_id: studentUserId,
-            type: 'STUDENT_TUITION',
-            status: 'PENDING',
-            required_amount: salary,
-          },
-        }),
-        (prisma as any).offlineClassPayment.create({
-          data: {
-            class_request_id: existingClass.request_id,
-            payer_user_id: tutorUserId,
-            type: 'TUTOR_PLACEMENT_FEE',
-            status: 'PENDING',
-            required_amount: commissionAmount,
-          },
-        }),
+        ...(studentAlreadyPaid
+          ? []
+          : [
+              (prisma as any).offlineClassPayment.create({
+                data: {
+                  class_request_id: existingClass.request_id,
+                  payer_user_id: studentUserId,
+                  type: 'STUDENT_TUITION',
+                  status: 'PENDING',
+                  required_amount: salary,
+                },
+              }),
+            ]),
+        ...(newTutorAlreadyPaid
+          ? []
+          : [
+              (prisma as any).offlineClassPayment.create({
+                data: {
+                  class_request_id: existingClass.request_id,
+                  payer_user_id: tutorUserId,
+                  type: 'TUTOR_PLACEMENT_FEE',
+                  status: 'PENDING',
+                  required_amount: commissionAmount,
+                },
+              }),
+            ]),
       ]);
+
+      // Hoàn 100% phí nhận lớp cho gia sư cũ (Admin đổi gia sư, không phải lỗi của gia sư cũ)
+      for (const oldFee of oldTutorFeesToRefund) {
+        const refundAmt = Number(oldFee.paid_amount || oldFee.required_amount || 0);
+        try {
+          await refundEscrowPaymentOnce({
+            paymentId: oldFee.payment_id,
+            userId: oldFee.payer_user_id,
+            amount: refundAmt,
+            description: `Hoàn tiền 100% phí nhận lớp escrow MS:${existingClass.class_code || existingClass.request_id.slice(0, 8)} do Admin giao lớp cho gia sư khác`,
+            logTag: 'adminAssignTutor',
+          });
+        } catch (refundErr) {
+          console.error(`[adminAssignTutor] Không hoàn được phí nhận lớp ${oldFee.payment_id} cho gia sư cũ:`, refundErr);
+        }
+      }
+
+      // Cả 2 bên đều đã đóng đủ (giao lại đúng gia sư đã đóng phí) ➜ kích hoạt lớp luôn
+      if (studentAlreadyPaid && newTutorAlreadyPaid) {
+        const activated = await checkAndActivateOfflineClass(existingClass.request_id);
+        if (activated) {
+          return res.json({
+            message: 'Giao lớp thành công! Cả 2 bên đã đóng đủ tiền giữ chỗ — Lớp học chính thức được kích hoạt (ACTIVE).',
+            data: { activated: true, offline_class: activated },
+          });
+        }
+      }
 
       return res.json({
         message: 'Giao lớp thành công! Hệ thống đã khởi tạo 2 nghĩa vụ tiền giữ chỗ (Escrow) chờ Học viên và Gia sư thanh toán.',
@@ -1593,8 +1691,27 @@ export const classRequestController = {
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
+      // Toàn bộ trong 1 transaction: khóa khoản phí PENDING -> PAID và trừ ví có điều kiện số dư,
+      // để 2 yêu cầu đồng thời không thể cùng trừ tiền hoặc làm ví âm.
+      const walletPayResult = await (prisma as any).$transaction(async (tx: any) => {
+        const claim = await tx.offlineClassPayment.updateMany({
+          where: { payment_id: paymentRecord.payment_id, status: 'PENDING' },
+          data: {
+            payer_user_id: user.user_id,
+            status: 'PAID',
+            paid_amount: feeAmount,
+            paid_at: new Date(),
+          },
+        });
+        if (claim.count === 0) throw new WalletPaymentConflictError('already_paid');
+
+        const debit = await tx.wallet.updateMany({
+          where: { user_id: user.user_id, balance: { gte: feeAmount } },
+          data: { balance: { decrement: feeAmount }, updated_at: new Date() },
+        });
+        if (debit.count === 0) throw new WalletPaymentConflictError('insufficient_balance');
+
+        const transaction = await tx.transaction.create({
           data: {
             user_id: user.user_id,
             amount: feeAmount,
@@ -1605,23 +1722,26 @@ export const classRequestController = {
             status: 'success',
             paid_at: new Date(),
           },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: feeAmount }, updated_at: new Date() },
-        }),
-      ]);
+        });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: feeAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
+        await tx.offlineClassPayment.update({
+          where: { payment_id: paymentRecord.payment_id },
+          data: { transaction_id: transaction.transaction_id },
+        });
+        return transaction;
+      }).catch((err: unknown) => {
+        if (err instanceof WalletPaymentConflictError) return err;
+        throw err;
       });
+
+      if (walletPayResult instanceof WalletPaymentConflictError) {
+        return res.status(walletPayResult.reason === 'already_paid' ? 409 : 400).json({
+          error: walletPayResult.reason,
+          message: walletPayResult.reason === 'already_paid'
+            ? 'Khoản phí này đã được thanh toán.'
+            : 'Số dư ví không đủ để thanh toán.',
+        });
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 
@@ -1796,8 +1916,27 @@ export const classRequestController = {
 
       const subjectName = classRequest.subject?.name || 'Lớp Offline';
 
-      const [transaction] = await (prisma as any).$transaction([
-        (prisma as any).transaction.create({
+      // Toàn bộ trong 1 transaction: khóa khoản phí PENDING -> PAID và trừ ví có điều kiện số dư,
+      // để 2 yêu cầu đồng thời không thể cùng trừ tiền hoặc làm ví âm.
+      const walletPayResult = await (prisma as any).$transaction(async (tx: any) => {
+        const claim = await tx.offlineClassPayment.updateMany({
+          where: { payment_id: paymentRecord.payment_id, status: 'PENDING' },
+          data: {
+            payer_user_id: user.user_id,
+            status: 'PAID',
+            paid_amount: tuitionAmount,
+            paid_at: new Date(),
+          },
+        });
+        if (claim.count === 0) throw new WalletPaymentConflictError('already_paid');
+
+        const debit = await tx.wallet.updateMany({
+          where: { user_id: user.user_id, balance: { gte: tuitionAmount } },
+          data: { balance: { decrement: tuitionAmount }, updated_at: new Date() },
+        });
+        if (debit.count === 0) throw new WalletPaymentConflictError('insufficient_balance');
+
+        const transaction = await tx.transaction.create({
           data: {
             user_id: user.user_id,
             amount: tuitionAmount,
@@ -1808,23 +1947,26 @@ export const classRequestController = {
             status: 'success',
             paid_at: new Date(),
           },
-        }),
-        (prisma as any).wallet.update({
-          where: { user_id: user.user_id },
-          data: { balance: { decrement: tuitionAmount }, updated_at: new Date() },
-        }),
-      ]);
+        });
 
-      await (prisma as any).offlineClassPayment.update({
-        where: { payment_id: paymentRecord.payment_id },
-        data: {
-          payer_user_id: user.user_id,
-          status: 'PAID',
-          paid_amount: tuitionAmount,
-          paid_at: new Date(),
-          transaction_id: transaction.transaction_id,
-        },
+        await tx.offlineClassPayment.update({
+          where: { payment_id: paymentRecord.payment_id },
+          data: { transaction_id: transaction.transaction_id },
+        });
+        return transaction;
+      }).catch((err: unknown) => {
+        if (err instanceof WalletPaymentConflictError) return err;
+        throw err;
       });
+
+      if (walletPayResult instanceof WalletPaymentConflictError) {
+        return res.status(walletPayResult.reason === 'already_paid' ? 409 : 400).json({
+          error: walletPayResult.reason,
+          message: walletPayResult.reason === 'already_paid'
+            ? 'Khoản phí này đã được thanh toán.'
+            : 'Số dư ví không đủ để thanh toán.',
+        });
+      }
 
       const activatedOfflineClass = await checkAndActivateOfflineClass(classRequest.request_id);
 
@@ -1905,11 +2047,17 @@ export const classRequestController = {
         return res.status(400).json({ message: 'Bạn đã hoàn tất nộp học phí. Không thể từ chối thanh toán ở bước này.' });
       }
 
+      // Khóa lớp trước: chỉ một lượt (học viên từ chối / job hết hạn / gia sư hủy) chuyển được lớp ra khỏi WAITING_PAYMENT
+      const classClaim = await (prisma as any).classRequest.updateMany({
+        where: { request_id: classRequest.request_id, status: 'WAITING_PAYMENT' },
+        data: { status: 'CANCELLED', selected_tutor_code: null },
+      });
+      if (classClaim.count === 0) {
+        return res.status(409).json({ message: 'Lớp học vừa được xử lý ở nơi khác, vui lòng tải lại trang.' });
+      }
+
       if (studentPayment) {
-        await (prisma as any).offlineClassPayment.update({
-          where: { payment_id: studentPayment.payment_id },
-          data: { status: 'EXPIRED' },
-        });
+        await expireEscrowPaymentIfUnchanged(studentPayment);
       }
 
       if (tutorPayment && tutorPayment.status === 'PAID') {
@@ -1930,38 +2078,15 @@ export const classRequestController = {
           tutorUserId = tp?.user_id || null;
         }
 
-        await (prisma as any).offlineClassPayment.update({
-          where: { payment_id: tutorPayment.payment_id },
-          data: { status: 'REFUNDED', refunded_amount: refundAmt, refunded_at: new Date() },
+        await refundEscrowPaymentOnce({
+          paymentId: tutorPayment.payment_id,
+          userId: tutorUserId,
+          amount: refundAmt,
+          description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequest.request_id.slice(0, 8)} do Học viên từ chối nhận lớp`,
+          logTag: 'cancelStudentPayment',
         });
-
-        if (tutorUserId) {
-          await (prisma as any).wallet.upsert({
-            where: { user_id: tutorUserId },
-            update: { balance: { increment: refundAmt }, updated_at: new Date() },
-            create: { user_id: tutorUserId, balance: refundAmt, currency: 'VND' },
-          });
-
-          await (prisma as any).transaction.create({
-            data: {
-              user_id: tutorUserId,
-              amount: refundAmt,
-              payment_method: 'wallet',
-              category: 'refund',
-              direction: 'credit',
-              description: `Hoàn tiền 100% phí nhận lớp escrow MS:${classRequest.class_code || classRequest.request_id.slice(0, 8)} do Học viên từ chối nhận lớp`,
-              status: 'success',
-              paid_at: new Date(),
-            },
-          });
-        } else {
-          console.error(`[cancelStudentPayment] Cannot resolve tutorUserId for refunding tutorPayment ${tutorPayment.payment_id}`);
-        }
       } else if (tutorPayment) {
-        await (prisma as any).offlineClassPayment.update({
-          where: { payment_id: tutorPayment.payment_id },
-          data: { status: 'EXPIRED' },
-        });
+        await expireEscrowPaymentIfUnchanged(tutorPayment);
       }
 
       await (prisma as any).classApplication.updateMany({
@@ -1969,9 +2094,8 @@ export const classRequestController = {
         data: { status: 'EXPIRED' },
       });
 
-      const updated = await (prisma as any).classRequest.update({
+      const updated = await (prisma as any).classRequest.findUnique({
         where: { request_id: classRequest.request_id },
-        data: { status: 'CANCELLED', selected_tutor_code: null },
       });
 
       return res.json({
@@ -2211,6 +2335,10 @@ export const classRequestController = {
         updateData.status = 'PENDING_ADMIN';
         updateData.admin_note = 'Học viên đã cập nhật lại thông tin bài đăng và gửi lại cho Admin duyệt.';
       } else if (status && ['OPEN', 'PENDING_ADMIN'].includes(status)) {
+        // Chỉ Admin được duyệt/mở bài đăng; học viên không được tự chuyển sang OPEN
+        if (userRole !== 'admin') {
+          return res.status(403).json({ message: 'Chỉ Admin mới được thay đổi trạng thái duyệt của bài đăng.' });
+        }
         updateData.status = status;
       }
 

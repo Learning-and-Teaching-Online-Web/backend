@@ -5,3 +5,6 @@ luồng chính Lớp Ofline.txt
 
 # Bản sao lưu dữ liệu thật (có thể chứa thông tin cá nhân)
 backups/
+
+# File xuất dữ liệu thật (có thể chứa thông tin cá nhân)
+database_export_*.xlsx

@@ -1,3 +1,4 @@
+import { courseRepository } from '../repositories/course.repository';
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { quizRepository, type QuizLessonContextRecord } from '../repositories/quiz.repository';
@@ -60,6 +61,32 @@ function normalizeDifficulty(value: unknown): QuizDifficulty {
     return value as QuizDifficulty;
   }
   return 'medium';
+}
+
+/**
+ * Quyền làm bài quiz = quyền học khóa chứa quiz (Admin, gia sư chủ khóa, khóa miễn phí, học viên đã thanh toán).
+ * Trả về lỗi (statusCode + message) nếu không có quyền, null nếu được phép.
+ */
+async function checkQuizCourseAccess(
+  quizId: string,
+  userId: string,
+  role: string | undefined,
+  knownCourseId?: string
+): Promise<{ statusCode: number; message: string } | null> {
+  let courseId = knownCourseId;
+  if (!courseId) {
+    const quiz = await prisma.quiz.findUnique({ where: { quiz_id: quizId }, select: { course_id: true } });
+    if (!quiz) return { statusCode: 404, message: 'Không tìm thấy bài kiểm tra' };
+    courseId = quiz.course_id;
+  }
+  try {
+    const { courseService } = await import('../services/course.service');
+    await courseService.verifyCourseAccessForUser(userId, role, courseId);
+    return null;
+  } catch (error: unknown) {
+    if (error instanceof CourseServiceError) return { statusCode: error.statusCode, message: error.message };
+    throw error;
+  }
 }
 
 export const quizController = {
@@ -128,6 +155,13 @@ export const quizController = {
 
       if (!courseId) {
         res.status(400).json({ success: false, error: 'Thiếu thông tin ID khóa học' });
+        return;
+      }
+
+      // Chỉ học viên đã có quyền học khóa này mới được ghi nhận kết quả bài kiểm tra
+      const hasAccess = await courseRepository.hasStudentCourseAccess(userId, String(courseId));
+      if (!hasAccess) {
+        res.status(403).json({ success: false, error: 'Bạn chưa đăng ký khóa học này' });
         return;
       }
 
@@ -213,6 +247,13 @@ export const quizController = {
           ? Math.max(0, Math.floor(body.durationSeconds))
           : undefined;
 
+      // Chỉ người có quyền học khóa chứa bài quiz mới được nộp bài
+      const accessError = await checkQuizCourseAccess(quizId.trim(), userId, req.user?.role);
+      if (accessError) {
+        res.status(accessError.statusCode).json({ success: false, error: accessError.message });
+        return;
+      }
+
       let student = await quizRepository.findStudentProfileByUserId(userId);
       if (!student) {
         student = await quizRepository.createStudentProfile(userId);
@@ -262,6 +303,13 @@ export const quizController = {
         return;
       }
 
+      // Chỉ người có quyền học khóa chứa bài quiz mới xem được đề
+      const accessError = await checkQuizCourseAccess(quizId.trim(), userId, req.user?.role, quiz.course_id);
+      if (accessError) {
+        res.status(accessError.statusCode).json({ success: false, error: accessError.message });
+        return;
+      }
+
       res.status(200).json({
         success: true,
         data: toStudentExamQuizPayload(quiz)
@@ -308,6 +356,21 @@ export const quizController = {
 
       const userId = typeof req.user?.id === 'string' ? req.user.id : '';
       const userRole = typeof req.user?.role === 'string' ? req.user.role : undefined;
+
+      // Mọi cách sinh đề (1 bài, nhiều bài, cả khóa, theo chủ đề) đều đọc nội dung và lưu đề vào khóa học
+      // ➜ phải có quyền học khóa (trước đây sinh đề cả khóa không kiểm tra quyền).
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
+        return;
+      }
+      const { courseService: accessCourseService } = await import('../services/course.service');
+      const accessibleCourse = await accessCourseService.verifyCourseAccessForUser(userId, userRole, trimmedCourseId);
+      let canSeeAnswers = userRole === 'admin';
+      if (!canSeeAnswers && userRole === 'tutor') {
+        const { tutorRepository } = await import('../repositories/tutor.repository');
+        const tutor = await tutorRepository.findByUserId(userId);
+        canSeeAnswers = Boolean(tutor && accessibleCourse && tutor.tutor_id === accessibleCourse.tutor_id);
+      }
 
       if (requestedLessonIds.length === 1 && !Array.isArray(lessonIds)) {
         if (!userId) {
@@ -489,9 +552,10 @@ export const quizController = {
         questions: groundedQuestions
       });
 
+      // Học viên chỉ nhận đề (không kèm đáp án đúng/giải thích); đáp án trả về sau khi nộp bài
       res.status(200).json({
         success: true,
-        data: savedQuiz
+        data: canSeeAnswers ? savedQuiz : toStudentExamQuizPayload(savedQuiz)
       });
     } catch (error: unknown) {
       if (error instanceof CourseServiceError) {

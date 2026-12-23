@@ -149,7 +149,12 @@ const TUTOR_RETRIEVAL_SELECT = {
   major: true,
   rating: true,
   teaching_mode: true,
-  grade_levels: true
+  grade_levels: true,
+  // Chỉ dùng nội bộ để lọc gia sư theo môn (không đưa vào dữ liệu thẻ).
+  courses: {
+    where: { status: 'published' },
+    select: { title: true, subject_relation: { select: { name: true } } }
+  }
 } satisfies Prisma.TutorProfileSelect;
 
 type CourseRow = Prisma.CourseGetPayload<{ select: typeof COURSE_RETRIEVAL_SELECT }>;
@@ -399,8 +404,11 @@ export function scoreConfidence(params: {
 // Nạp lại từ DB + lọc cứng
 // ---------------------------------------------------------------------------
 
-function buildCourseWhere(slots: AdvisorSlots, ids: string[]): Prisma.CourseWhereInput {
-  const where: Prisma.CourseWhereInput = { ...PUBLIC_COURSE_WHERE, course_id: { in: ids } };
+function buildCourseWhere(slots: AdvisorSlots, ids?: string[]): Prisma.CourseWhereInput {
+  const where: Prisma.CourseWhereInput = { ...PUBLIC_COURSE_WHERE };
+  if (Array.isArray(ids)) {
+    where.course_id = { in: ids };
+  }
   if (slots.learning_mode !== 'any') {
     where.type = slots.learning_mode;
   }
@@ -490,6 +498,28 @@ export async function fetchPublicCourseData(ids: readonly string[]): Promise<Cou
     select: COURSE_RETRIEVAL_SELECT
   });
   return rows.map(toCourseData);
+}
+
+/** Số dòng nạp thêm để ưu tiên khóa còn chỗ mà vẫn giữ thứ tự rẻ trước. */
+const PRICE_LISTING_OVERFETCH = 4;
+
+/**
+ * [C4] Người dùng chỉ nêu khoảng giá (không môn/khối): lọc thẳng khóa công khai trong DB theo giá
+ * (cùng điều kiện công khai + hình thức học như bước nạp lại), rẻ trước, khóa còn chỗ được ưu tiên.
+ * Không có giới hạn giá nào ➜ trả rỗng, không truy vấn.
+ */
+export async function fetchPublicCoursesByPrice(slots: AdvisorSlots, limit: number): Promise<CourseCandidateData[]> {
+  if (typeof slots.min_price !== 'number' && typeof slots.max_price !== 'number') return [];
+  const take = Math.max(1, Math.floor(limit));
+  const rows = await prisma.course.findMany({
+    where: buildCourseWhere(slots),
+    select: COURSE_RETRIEVAL_SELECT,
+    orderBy: [{ price: 'asc' }, { course_id: 'asc' }],
+    take: take * PRICE_LISTING_OVERFETCH
+  });
+  const courses = rows.map(toCourseData);
+  // Sắp xếp ổn định: khóa còn chỗ lên trước, trong mỗi nhóm vẫn giữ thứ tự giá tăng dần từ DB.
+  return [...courses.filter((course) => course.has_seats), ...courses.filter((course) => !course.has_seats)].slice(0, take);
 }
 
 /** Khoảng giá thật của các khóa có phí đang công khai (VND); null nếu chưa có khóa nào. */
@@ -669,6 +699,23 @@ export async function retrieve(intent: AdvisorIntent, rawMessage?: string): Prom
 
   const courseById = new Map(courseRows.map((row) => [row.course_id, toCourseData(row)]));
   const tutorById = new Map(tutorRows.map((row) => [row.tutor_id, toTutorData(row)]));
+  // Môn của gia sư: ngành học + môn/tên các khóa đang công khai (giống nội dung chỉ mục gia sư).
+  const tutorSubjectText = new Map(
+    tutorRows.map((row) => {
+      const courses = row.courses ?? [];
+      return [
+        row.tutor_id,
+        {
+          subjects: courses.map((course) => course.subject_relation?.name ?? '').filter(Boolean).join(' '),
+          titles: [row.major ?? '', ...courses.map((course) => course.title)].filter(Boolean).join(' ')
+        }
+      ];
+    })
+  );
+  const tutorMatchesRequestedSubject = (tutorId: string, requested: string): boolean => {
+    const text = tutorSubjectText.get(tutorId);
+    return Boolean(text) && courseMatchesRequestedSubject(text!.titles, text!.subjects, requested);
+  };
 
   // 5. Chấm điểm: relevance (RRF chuẩn hóa) + điểm nghiệp vụ.
   const survivingRrf = entities
@@ -726,20 +773,19 @@ export async function retrieve(intent: AdvisorIntent, rawMessage?: string): Prom
   candidates.sort((a, b) => b.score - a.score);
   let filtered = dropWeakCandidates(candidates);
 
-  // Lọc độ liên quan môn học nếu người dùng nêu rõ môn (loại thẻ lạc môn).
+  // Lọc độ liên quan môn học nếu người dùng nêu rõ môn (loại thẻ khóa học / gia sư lạc môn).
   const requestedSubject = effectiveIntent.slots.subject?.trim();
   if (requestedSubject) {
-    const subjectMatched = filtered.filter(
-      (item) =>
-        item.kind !== 'course' ||
-        courseMatchesRequestedSubject(item.course.title, item.course.subject, requestedSubject)
+    const subjectMatched = filtered.filter((item) =>
+      item.kind === 'course'
+        ? courseMatchesRequestedSubject(item.course.title, item.course.subject, requestedSubject)
+        : tutorMatchesRequestedSubject(item.tutor.tutor_id, requestedSubject)
     );
     if (subjectMatched.length > 0) {
       filtered = subjectMatched;
     } else {
       filtered = filtered.filter(
         (item) =>
-          item.kind !== 'course' ||
           item.similarity >= advisorConfig.confidence.highSimilarity ||
           item.lexical_score >= advisorConfig.confidence.lexicalMedium
       );

@@ -59,6 +59,11 @@ export interface SummarizeLessonInput {
   durationSeconds?: number;
   /** Độ dài mỗi chunk phân tích video (mặc định 1200s = 20 phút). */
   chunkDurationSeconds?: number;
+  /**
+   * video_url của bài học tại thời điểm bắt đầu tóm tắt. Kết quả chỉ được lưu nếu bài học vẫn còn
+   * video này (gia sư chưa đổi video trong lúc AI đang chạy).
+   */
+  expectedVideoUrl?: string;
 }
 
 export interface YouTubeTranscriptResult {
@@ -85,6 +90,8 @@ export interface SummarizeLessonResult {
 export interface LessonSummaryDependencies {
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
+  /** Phân giải tên miền (để kiểm tra link video không trỏ vào mạng nội bộ); mặc định dns.lookup. */
+  lookupImpl?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 }
 
 export interface UpdateLessonSummaryPayload {

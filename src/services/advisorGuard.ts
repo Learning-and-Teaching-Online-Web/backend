@@ -122,8 +122,24 @@ const PROMO_PATTERN = /\b(ma giam|giam gia|voucher|khuyen mai|coupon|uu dai|chie
 
 const PRICE_PLACEHOLDER = '(xem giá trên thẻ khóa học)';
 
-function splitSentences(text: string): string[] {
-  return text.split(/(?<=[.!?])\s+|\n+/).filter((part) => part.trim().length > 0);
+/**
+ * Bỏ các câu không đạt `keep` nhưng giữ nguyên dấu ngăn cách gốc (dấu cách / xuống dòng) giữa các câu còn lại,
+ * để câu trả lời dạng danh sách không bị dồn thành một đoạn.
+ */
+function filterSentences(text: string, keep: (sentence: string) => boolean): string {
+  const parts = text.split(/((?<=[.!?])\s+|\n+)/);
+  let output = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    const sentence = parts[i];
+    const separator = parts[i + 1] ?? '';
+    if (sentence.trim().length === 0 || keep(sentence)) {
+      output += sentence + separator;
+    } else if (separator.includes('\n') && output.length > 0 && !output.endsWith('\n')) {
+      // Câu bị bỏ nằm cuối dòng ➜ vẫn giữ xuống dòng cho phần đầu dòng đã giữ lại.
+      output = output.replace(/[ \t]+$/, '') + separator;
+    }
+  }
+  return output;
 }
 
 function normalizePath(value: string): string {
@@ -150,26 +166,23 @@ export function groundingGuard(reply: string, allowed: AllowedFacts): GuardResul
   let text = reply;
 
   // 1. Câu hứa khuyến mãi / mã giảm giá / quà tặng ➜ bỏ nguyên câu.
-  const keptSentences = splitSentences(text).filter((sentence) => {
+  text = filterSentences(text, (sentence) => {
     if (PROMO_PATTERN.test(normalizeVietnamese(sentence))) {
       note(sentence.trim());
       return false;
     }
     return true;
   });
-  text = keptSentences.join(' ');
 
   // 2. Câu chứa tỉ lệ % không có trong chính sách ➜ bỏ nguyên câu (số liệu bịa như "tỉ lệ đậu 95%").
-  text = splitSentences(text)
-    .filter((sentence) => {
-      const invalid = [...sentence.matchAll(PERCENT_PATTERN)].some((match) => {
-        const value = Number(match[1].replace(',', '.'));
-        return !allowedPercents.has(value);
-      });
-      if (invalid) note(sentence.trim());
-      return !invalid;
-    })
-    .join(' ');
+  text = filterSentences(text, (sentence) => {
+    const invalid = [...sentence.matchAll(PERCENT_PATTERN)].some((match) => {
+      const value = Number(match[1].replace(',', '.'));
+      return !allowedPercents.has(value);
+    });
+    if (invalid) note(sentence.trim());
+    return !invalid;
+  });
 
   // 3. URL tuyệt đối: xóa trừ khi đúng URL của thẻ đang hiển thị.
   text = text.replace(ABSOLUTE_URL_PATTERN, (url) => {
@@ -201,7 +214,7 @@ export function groundingGuard(reply: string, allowed: AllowedFacts): GuardResul
     text = `${text.slice(0, mention.index)}${PRICE_PLACEHOLDER}${text.slice(mention.index + mention.text.length)}`;
   }
 
-  const cleaned = text.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;!?])/g, '$1').trim();
+  const cleaned = text.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([,.;!?])/g, '$1').replace(/[ \t]+\n/g, '\n').trim();
   const tooShort = cleaned.length < GUARD_MIN_REPLY_CHARS;
 
   // 7. Nếu người dùng hỏi đích danh tên gia sư nhưng trong <facts> không có ai trùng tên mà AI lại khẳng định có -> buộc fallback.

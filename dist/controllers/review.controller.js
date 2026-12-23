@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.reviewController = void 0;
 const review_repository_1 = require("../repositories/review.repository");
+const prisma_1 = require("../config/prisma");
 exports.reviewController = {
     async getVisibleReviews(req, res) {
         try {
@@ -15,7 +16,7 @@ exports.reviewController = {
     },
     async createReview(req, res) {
         try {
-            const { booking_id, rating, comment, professionalism, communication, punctuality } = req.body;
+            const { booking_id, rating, comment, professionalism, communication, punctuality, schedule_id } = req.body;
             if (!booking_id || !rating) {
                 res.status(400).json({ success: false, error: 'Mã đặt lớp (booking_id) và số sao đánh giá (rating) là bắt buộc.' });
                 return;
@@ -31,8 +32,7 @@ exports.reviewController = {
                 return;
             }
             // Get booking info to resolve student_id & tutor_id
-            const { prisma } = require('../config/prisma');
-            const booking = await prisma.booking.findUnique({
+            const booking = await prisma_1.prisma.booking.findUnique({
                 where: { booking_id },
                 include: {
                     course: true,
@@ -49,6 +49,28 @@ exports.reviewController = {
                 res.status(403).json({ success: false, error: 'Bạn không có quyền đánh giá đơn đặt lớp của người khác.' });
                 return;
             }
+            // BE-D05: Validate trạng thái buổi học nếu có truyền schedule_id
+            if (schedule_id) {
+                const schedule = await prisma_1.prisma.courseSchedule.findUnique({
+                    where: { schedule_id },
+                    select: { status: true, course_id: true }
+                });
+                if (!schedule) {
+                    res.status(404).json({
+                        success: false,
+                        error: 'Không tìm thấy thông tin buổi học.'
+                    });
+                    return;
+                }
+                // Chỉ cho phép đánh giá khi buổi học đã kết thúc (completed)
+                if (schedule.status !== 'completed') {
+                    res.status(400).json({
+                        success: false,
+                        error: 'Chưa thể đánh giá buổi học chưa diễn ra.'
+                    });
+                    return;
+                }
+            }
             // Business Rule Validation:
             // 1. Mandatory: Course must be paid (or confirmed/completed)
             const isPaid = booking.payment_status === 'paid' || booking.status === 'confirmed' || booking.status === 'completed';
@@ -58,9 +80,9 @@ exports.reviewController = {
             }
             // 2. Course Type logic:
             // - Offline course: User can rate as long as it's purchased/paid
-            // - Online course: User MUST finish/complete the course (booking.status === 'completed') before rating
+            // - Online course: User MUST finish/complete the course (booking.status === 'completed') before rating (unless rating a completed session)
             if (booking.course.type === 'online') {
-                if (booking.status !== 'completed') {
+                if (!schedule_id && booking.status !== 'completed') {
                     res.status(400).json({
                         success: false,
                         error: 'Khóa học Online cần phải kết thúc toàn bộ khóa học (trạng thái Hoàn thành) mới có thể gửi đánh giá.'
@@ -87,7 +109,7 @@ exports.reviewController = {
                 communication: communication ? Number(communication) : undefined,
                 punctuality: punctuality ? Number(punctuality) : undefined
             });
-            res.status(201).json({
+            res.status(200).json({
                 success: true,
                 message: 'Gửi đánh giá chất lượng giảng dạy thành công!',
                 data: review

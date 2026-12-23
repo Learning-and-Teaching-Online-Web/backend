@@ -32,6 +32,10 @@ export const DEFAULT_GEMINI_FALLBACK_MODELS: readonly string[] = [
 const DEFAULT_RETRY_DELAY_MS =
   process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST) ? 0 : 1500;
 const QUOTA_COOLDOWN_MS = 60_000;
+/** Thời gian chờ tối đa cho mỗi lần gọi Gemini generateContent (quiz, tóm tắt media...). */
+export const GEMINI_REQUEST_TIMEOUT_MS = 120_000;
+/** Thời gian chờ tối đa cho mỗi lần gọi Gemini của Chatbox tư vấn (người dùng đang chờ trả lời). */
+export const GEMINI_ADVISOR_TIMEOUT_MS = 20_000;
 const AUTH_ERROR_COOLDOWN_MS = 30 * 60_000;
 
 const geminiClientCache = new Map<string, GoogleGenAI>();
@@ -462,6 +466,11 @@ export function classifyGeminiError(error: unknown): ErrorRetryKind {
     return 'not_found';
   }
 
+  // Key sai trả về 400 INVALID_ARGUMENT kèm reason API_KEY_INVALID ➜ là lỗi của key, chuyển sang key dự phòng.
+  if (upper.includes('API_KEY_INVALID')) {
+    return 'auth_failover';
+  }
+
   if (code === 400 || status === 'INVALID_ARGUMENT') {
     return 'fatal';
   }
@@ -555,6 +564,36 @@ function buildEmptyResponseDiagnostic(
   return details.length > 0 ? `${base} (${details.join(', ')})` : base;
 }
 
+/**
+ * Gọi generateContent có giới hạn thời gian: quá `timeoutMs` thì hủy request (abortSignal) và ném lỗi timeout
+ * để đi tiếp theo luồng xử lý lỗi sẵn có (lỗi tạm thời ➜ thử lại / chuyển model).
+ */
+async function generateContentWithTimeout(
+  client: GoogleGenAI,
+  request: { model: string; contents: PartListUnion; config: GenerateContentConfig },
+  timeoutMs: number
+): Promise<GenerateContentResponse> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Gemini không phản hồi sau ${Math.round(timeoutMs / 1000)} giây (timeout).`));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      client.models.generateContent({
+        ...request,
+        config: { ...request.config, abortSignal: controller.signal }
+      }),
+      timeout
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function executeGenerateContentWithFallback(params: {
   contents: PartListUnion;
   config: GenerateContentConfig;
@@ -567,6 +606,8 @@ async function executeGenerateContentWithFallback(params: {
   const retryDelayMs = params.options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const sleep =
     params.options?.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const timeoutMs =
+    params.options?.providerScope === 'advisor' ? GEMINI_ADVISOR_TIMEOUT_MS : GEMINI_REQUEST_TIMEOUT_MS;
 
   let modelsToTry = [...candidateModels];
   let lastError: unknown = null;
@@ -585,11 +626,11 @@ async function executeGenerateContentWithFallback(params: {
       for (const apiKey of candidateKeys) {
         const client = getGeminiClientForKey(apiKey);
         try {
-          const response = await client.models.generateContent({
-            model,
-            contents: params.contents,
-            config: params.config
-          });
+          const response = await generateContentWithTimeout(
+            client,
+            { model, contents: params.contents, config: params.config },
+            timeoutMs
+          );
 
           const rawText = response.text?.trim() || '';
           if (rawText) {

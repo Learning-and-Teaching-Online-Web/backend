@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.tutorService = void 0;
 const tutor_repository_1 = require("../repositories/tutor.repository");
+const advisorIndexer_service_1 = require("./advisorIndexer.service");
 const booking_service_1 = require("./booking.service");
 exports.tutorService = {
     // Get dashboard statistics for the logged-in tutor
@@ -26,7 +27,7 @@ exports.tutorService = {
         if (!tutor) {
             throw new Error('Hồ sơ gia sư không tồn tại');
         }
-        const updated = await tutor_repository_1.tutorRepository.updateBookingStatus(bookingId, status);
+        const updated = await tutor_repository_1.tutorRepository.updateBookingStatus(bookingId, status, tutor.tutor_id);
         // Auto-generate class sessions if booking is approved
         if (status === 'confirmed') {
             try {
@@ -68,7 +69,10 @@ exports.tutorService = {
     },
     // Update tutor profile
     async updateMyProfile(userId, data) {
-        return await tutor_repository_1.tutorRepository.updateMyProfile(userId, data);
+        const updatedProfile = await tutor_repository_1.tutorRepository.updateMyProfile(userId, data);
+        const tutorIdForIndex = updatedProfile && typeof updatedProfile === 'object' && 'tutor_id' in updatedProfile ? String(updatedProfile.tutor_id) : null;
+        (0, advisorIndexer_service_1.markTutorDirty)(tutorIdForIndex, { includeCourses: true });
+        return updatedProfile;
     },
     // Add new certificate
     async addCertificate(userId, certData) {

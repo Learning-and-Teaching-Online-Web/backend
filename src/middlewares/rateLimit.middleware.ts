@@ -12,6 +12,8 @@ export interface RateLimitOptions {
   windowMs: number;
   max: number;
   message: string;
+  /** Khóa đếm tùy chọn (vd theo email đăng nhập). Trả về null ➜ bỏ qua giới hạn này. Mặc định: người dùng / IP. */
+  keyBy?: (req: Request) => string | null;
 }
 
 interface Bucket {
@@ -49,7 +51,12 @@ export function createRateLimiter(options: RateLimitOptions): RequestHandler {
     const now = Date.now();
     if (buckets.size >= MAX_BUCKETS) sweepExpired(now);
 
-    const key = `${options.scope}|${getRateLimitKey(req)}`;
+    const subjectKey = options.keyBy ? options.keyBy(req) : getRateLimitKey(req);
+    if (subjectKey === null) {
+      next();
+      return;
+    }
+    const key = `${options.scope}|${subjectKey}`;
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
       bucket = { count: 0, resetAt: now + options.windowMs };
@@ -86,4 +93,41 @@ export const advisorDailyLimit = createRateLimiter({
   windowMs: 24 * 60 * 60 * 1000,
   max: 200,
   message: 'Bạn đã dùng hết lượt hỏi trợ lý hôm nay, vui lòng quay lại vào ngày mai.'
+});
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const TOO_MANY_LOGIN_MESSAGE = 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau 15 phút.';
+
+function ipKey(req: Request): string {
+  return `ip:${req.ip || req.socket?.remoteAddress || 'unknown'}`;
+}
+
+/** Đăng nhập: tối đa 30 lần / 15 phút cho mỗi IP (chống dò mật khẩu hàng loạt). */
+export const loginIpRateLimit = createRateLimiter({
+  scope: 'login-ip',
+  windowMs: LOGIN_WINDOW_MS,
+  max: 30,
+  message: TOO_MANY_LOGIN_MESSAGE,
+  keyBy: ipKey
+});
+
+/** Đăng nhập: tối đa 10 lần / 15 phút cho mỗi email (chống dò mật khẩu một tài khoản từ nhiều IP). */
+export const loginEmailRateLimit = createRateLimiter({
+  scope: 'login-email',
+  windowMs: LOGIN_WINDOW_MS,
+  max: 10,
+  message: TOO_MANY_LOGIN_MESSAGE,
+  keyBy: (req) => {
+    const email = (req.body as { email?: unknown } | undefined)?.email;
+    return typeof email === 'string' && email.trim() ? `email:${email.trim().toLowerCase()}` : null;
+  }
+});
+
+/** Các API gửi email (quên mật khẩu, gửi lại xác minh): tối đa 5 lần / 15 phút cho mỗi IP. */
+export const emailSendRateLimit = createRateLimiter({
+  scope: 'email-send',
+  windowMs: LOGIN_WINDOW_MS,
+  max: 5,
+  message: 'Bạn đã yêu cầu gửi email quá nhiều lần. Vui lòng thử lại sau 15 phút.',
+  keyBy: ipKey
 });

@@ -9,7 +9,8 @@ const {
   mockGenerate,
   mockCompare,
   mockSnapshot,
-  mockReferencePrices
+  mockReferencePrices,
+  mockPriceCourses
 } = vi.hoisted(() => ({
   mockExtractIntent: vi.fn(),
   mockRetrieve: vi.fn(),
@@ -19,7 +20,8 @@ const {
   mockGenerate: vi.fn(),
   mockCompare: vi.fn(),
   mockSnapshot: vi.fn(),
-  mockReferencePrices: vi.fn()
+  mockReferencePrices: vi.fn(),
+  mockPriceCourses: vi.fn()
 }));
 
 vi.mock('../../config/env', () => ({ env: { escrowPaymentDeadlineHours: 48 } }));
@@ -33,7 +35,8 @@ vi.mock('../advisorRetriever.service', () => ({
   retrieve: mockRetrieve,
   fetchPublicCourseData: mockFetchCourses,
   loadSubjectFacets: mockFacets,
-  fetchPublicPriceRange: mockPriceRange
+  fetchPublicPriceRange: mockPriceRange,
+  fetchPublicCoursesByPrice: mockPriceCourses
 }));
 vi.mock('../advisorTools.service', async () => {
   const actual = await vi.importActual<typeof import('../advisorTools.service')>('../advisorTools.service');
@@ -113,6 +116,7 @@ describe('advisor.service — handleChat', () => {
     mockPriceRange.mockResolvedValue(null);
     mockSnapshot.mockResolvedValue(null);
     mockReferencePrices.mockResolvedValue({ grade_group: null, rows: [], missing: ['grade_level'] });
+    mockPriceCourses.mockResolvedValue([]);
   });
 
   describe('Mơ hồ ➜ trả lời', () => {
@@ -236,6 +240,25 @@ describe('advisor.service — handleChat', () => {
       mockRetrieve.mockClear();
       mockFetchCourses.mockResolvedValue([makeCourse('c1', { price: 0, is_free: true })]);
       await handleChat({ message: 'rẻ hơn nữa', lastCardIds: ['c1'] });
+      expect((mockRetrieve.mock.calls[0][0] as AdvisorIntent).slots.max_price).toBeUndefined();
+    });
+
+    it('C3: nút "Tìm khóa rẻ hơn" mà AI bỏ sót refine_price ➜ vẫn siết giá theo thẻ vừa hiển thị', async () => {
+      mockExtractIntent.mockResolvedValue(
+        makeIntent({ intent: 'search_course', slots: { learning_mode: 'any' }, followup: undefined })
+      );
+      mockFetchCourses.mockResolvedValue([makeCourse('c1', { price: 800000 }), makeCourse('c2', { price: 500000 })]);
+
+      await handleChat({ message: 'Có khóa nào rẻ hơn không?', lastCardIds: ['c1', 'c2'] });
+      expect((mockRetrieve.mock.calls[0][0] as AdvisorIntent).slots.max_price).toBe(499999);
+
+      // Không có thẻ trước đó hoặc không nói "rẻ hơn" ➜ không đổi ngân sách.
+      mockRetrieve.mockClear();
+      await handleChat({ message: 'Có khóa nào rẻ hơn không?' });
+      expect((mockRetrieve.mock.calls[0][0] as AdvisorIntent).slots.max_price).toBeUndefined();
+
+      mockRetrieve.mockClear();
+      await handleChat({ message: 'Có khóa Toán nào khác không?', lastCardIds: ['c1', 'c2'] });
       expect((mockRetrieve.mock.calls[0][0] as AdvisorIntent).slots.max_price).toBeUndefined();
     });
 
@@ -741,6 +764,113 @@ describe('advisor.service — handleChat', () => {
   });
 });
 
+describe('C4: chỉ hỏi theo giá (không môn/khối) ➜ lọc khóa thẳng từ DB theo giá', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearAdvisorCache();
+    mockGenerate.mockResolvedValue(null);
+    mockFacets.mockResolvedValue([{ subject: 'Toán', course_count: 12 }]);
+    mockPriceRange.mockResolvedValue({ min: 100000, max: 3000000 });
+    mockFetchCourses.mockResolvedValue([]);
+    // Truy hồi ngữ nghĩa không khớp gì với câu chỉ nói về giá.
+    mockRetrieve.mockResolvedValue(retrieval([], { confidence: 'LOW', missing_slots: ['subject', 'goal'] }));
+    mockPriceCourses.mockResolvedValue([]);
+  });
+
+  const priceOnlyIntent = (slots: Partial<AdvisorSlots>) =>
+    makeIntent({
+      slots: { learning_mode: 'any', ...slots },
+      rewritten_queries: ['khóa học giá rẻ'],
+      missing_slots: ['subject', 'goal']
+    });
+
+  it('"Có khóa học nào dưới 500k không?" ➜ trả thẻ khóa ≤ 500k từ DB, không hỏi lại', async () => {
+    mockExtractIntent.mockResolvedValue(priceOnlyIntent({ max_price: 500000 }));
+    mockPriceCourses.mockResolvedValue([
+      makeCourse('p1', { price: 150000, title: 'Tin học cơ bản' }),
+      makeCourse('p2', { price: 300000, title: 'Tiếng Anh giao tiếp' }),
+      makeCourse('p3', { price: 500000 })
+    ]);
+
+    const result = await handleChat({ message: 'Có khóa học nào dưới 500k không?' });
+
+    expect(mockPriceCourses).toHaveBeenCalledTimes(1);
+    const [slots, limit] = mockPriceCourses.mock.calls[0] as [AdvisorSlots, number];
+    expect(slots).toMatchObject({ max_price: 500000 });
+    expect(limit).toBeGreaterThanOrEqual(3);
+    expect(result.meta.mode).toBe('answer');
+    expect(result.cards.map((card) => (card.kind === 'course' ? card.course_id : ''))).toEqual(['p1', 'p2', 'p3']);
+    expect(result.cards[0]).toMatchObject({ kind: 'course', price_label: '150.000đ', url: '/courses/p1' });
+    expect(result.reply).not.toContain('Bạn muốn học môn nào?');
+  });
+
+  it('AI bỏ sót ngân sách ➜ tự tách "dưới 500k" từ tin nhắn rồi vẫn lọc theo giá', async () => {
+    mockExtractIntent.mockResolvedValue(priceOnlyIntent({}));
+    mockPriceCourses.mockResolvedValue([makeCourse('p1', { price: 200000 })]);
+
+    const result = await handleChat({ message: 'Có khóa học nào dưới 500k không?' });
+
+    expect((mockPriceCourses.mock.calls[0] as [AdvisorSlots])[0]).toMatchObject({ max_price: 500000 });
+    expect(result.cards).toHaveLength(1);
+    expect(result.slots).toMatchObject({ max_price: 500000 });
+  });
+
+  it('không có khóa nào trong khoảng giá ➜ giữ cách trả lời "chưa tìm thấy" như cũ', async () => {
+    mockExtractIntent.mockResolvedValue(priceOnlyIntent({ max_price: 50000 }));
+
+    const result = await handleChat({ message: 'Có khóa nào dưới 50k không?' });
+
+    expect(mockPriceCourses).toHaveBeenCalledTimes(1);
+    expect(result.cards).toEqual([]);
+    expect(result.meta.mode).toBe('clarify');
+    expect(result.reply).toContain('chưa tìm thấy khóa học nào');
+  });
+
+  it('đã nêu môn học ➜ không dùng đường lọc theo giá (vẫn theo truy hồi + hỏi lại như cũ)', async () => {
+    mockExtractIntent.mockResolvedValue(priceOnlyIntent({ subject: 'Hóa', max_price: 500000 }));
+
+    const result = await handleChat({ message: 'Có khóa Hóa nào dưới 500k không?' });
+
+    expect(mockPriceCourses).not.toHaveBeenCalled();
+    expect(result.meta.mode).toBe('clarify');
+  });
+
+  it('tìm gia sư theo giá ➜ không trả thẻ khóa theo giá', async () => {
+    mockExtractIntent.mockResolvedValue({ ...priceOnlyIntent({ max_price: 500000 }), intent: 'find_tutor' });
+
+    await handleChat({ message: 'Có gia sư nào dưới 500k không?' });
+
+    expect(mockPriceCourses).not.toHaveBeenCalled();
+  });
+});
+
+describe('cleanIntentSlots — C4: tự tách khoảng giá khi AI bỏ sót', () => {
+  const noPrice = makeIntent({ slots: { learning_mode: 'any' } });
+  const prices = (message: string) => {
+    const { min_price, max_price } = cleanIntentSlots(noPrice, message).slots;
+    return { min_price, max_price };
+  };
+
+  it('nhận các cách nói giá phổ biến', () => {
+    expect(prices('Có khóa học nào dưới 500k không?')).toEqual({ min_price: undefined, max_price: 500000 });
+    expect(prices('khóa under 500.000đ')).toEqual({ min_price: undefined, max_price: 500000 });
+    expect(prices('học phí không quá 1,5 triệu')).toEqual({ min_price: undefined, max_price: 1500000 });
+    expect(prices('khóa từ 200k đến 500k')).toEqual({ min_price: 200000, max_price: 500000 });
+    expect(prices('giá từ 200 đến 500 nghìn')).toEqual({ min_price: 200000, max_price: 500000 });
+    expect(prices('khóa 200k - 500k')).toEqual({ min_price: 200000, max_price: 500000 });
+    expect(prices('khoảng 1 triệu')).toEqual({ min_price: 800000, max_price: 1200000 });
+    expect(prices('khóa trên 2tr')).toEqual({ min_price: 2000000, max_price: undefined });
+    expect(prices('khóa lớp 6-9 giá 200k - 500k')).toEqual({ min_price: 200000, max_price: 500000 });
+  });
+
+  it('không đoán bừa: không có số tiền rõ ràng hoặc AI đã điền giá thì giữ nguyên', () => {
+    expect(prices('khóa nào rẻ rẻ thôi')).toEqual({ min_price: undefined, max_price: undefined });
+    expect(prices('học phí dưới 3 buổi')).toEqual({ min_price: undefined, max_price: undefined });
+    const aiFilled = makeIntent({ slots: { learning_mode: 'any', max_price: 700000 } });
+    expect(cleanIntentSlots(aiFilled, 'dưới 500k').slots.max_price).toBe(700000);
+  });
+});
+
 describe('cleanIntentSlots', () => {
   it('min_price = 0 luôn bị bỏ; max_price = 0 chỉ giữ khi người dùng nói về khóa miễn phí', () => {
     const intent = makeIntent({ slots: { learning_mode: 'any', min_price: 0, max_price: 0 } });
@@ -752,6 +882,46 @@ describe('cleanIntentSlots', () => {
     const free = cleanIntentSlots(intent, 'có khóa Python miễn phí không');
     expect(free.slots.max_price).toBe(0);
     expect(free.slots.min_price).toBeUndefined();
+  });
+
+  it('C5: tin nhắn không nhắc tới tiền ➜ bỏ khoảng giá AI tự thêm; có nhắc tới tiền ➜ giữ', () => {
+    const intent = makeIntent({
+      slots: { learning_mode: 'any', grade_level: 'grade_9', min_price: 500000, max_price: 2000000 }
+    });
+
+    const noMoney = cleanIntentSlots(intent, 'Con mình lớp 9 muốn ôn thi vào 10');
+    expect(noMoney.slots.min_price).toBeUndefined();
+    expect(noMoney.slots.max_price).toBeUndefined();
+    expect(noMoney.slots.grade_level).toBe('grade_9');
+
+    const tutorNoMoney = cleanIntentSlots(intent, 'Tìm gia sư Toán lớp 9');
+    expect(tutorNoMoney.slots.min_price).toBeUndefined();
+
+    for (const message of ['Khóa từ 500k đến 2 triệu', 'Ngân sách khoảng 2tr', 'Học phí tầm 500.000đ - 2.000.000đ', 'Giá từ 500 nghìn']) {
+      const kept = cleanIntentSlots(intent, message);
+      expect(kept.slots.min_price).toBe(500000);
+      expect(kept.slots.max_price).toBe(2000000);
+    }
+  });
+
+  it('C1/C2: AI bỏ sót "lớp N" / "N buổi/tuần" ➜ tự tách từ tin nhắn; AI đã điền thì giữ nguyên', () => {
+    const omitted = makeIntent({ intent: 'offline_guide', slots: { learning_mode: 'any', subject: 'Toán' } });
+
+    const filled = cleanIntentSlots(omitted, 'Học phí gia sư lớp 9 môn Toán 3 buổi/tuần bao nhiêu?');
+    expect(filled.slots.grade_level).toBe('grade_9');
+    expect(filled.slots.sessions_per_week).toBe(3);
+
+    expect(cleanIntentSlots(omitted, 'Tìm gia sư dạy Vật lý lớp 12').slots.grade_level).toBe('grade_12');
+    expect(cleanIntentSlots(omitted, 'học 2 buổi một tuần').slots.sessions_per_week).toBe(2);
+
+    // "thi vào lớp 10" là mục tiêu, không phải lớp hiện tại; số buổi ngoài 2–5 bị bỏ.
+    expect(cleanIntentSlots(omitted, 'Con muốn ôn thi vào lớp 10').slots.grade_level).toBeUndefined();
+    expect(cleanIntentSlots(omitted, 'học 7 buổi/tuần').slots.sessions_per_week).toBeUndefined();
+
+    const aiFilled = makeIntent({ slots: { learning_mode: 'any', grade_level: 'grade_8', sessions_per_week: 2 } });
+    const kept = cleanIntentSlots(aiFilled, 'lớp 9 học 3 buổi/tuần');
+    expect(kept.slots.grade_level).toBe('grade_8');
+    expect(kept.slots.sessions_per_week).toBe(2);
   });
 
   it('cleanIntentSlots loại sessions_per_week và refine_price bịa khi tin nhắn không nhắc tới, nhưng giữ khi người dùng nói rõ', () => {

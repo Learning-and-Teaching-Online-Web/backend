@@ -2,14 +2,15 @@ import { Router } from 'express';
 import { authController } from '../controllers/auth.controller';
 import { verifyAuth } from '../middlewares/auth.middleware';
 import passport from '../config/google.strategy';
+import { emailSendRateLimit, loginEmailRateLimit, loginIpRateLimit } from '../middlewares/rateLimit.middleware';
 
 const authRoutes = Router();
 
 authRoutes.post('/signup', authController.signUp);
 authRoutes.get('/verify-email', authController.verifyEmail);
-authRoutes.post('/resend-verification', authController.resendVerification);
-authRoutes.post('/signin', authController.signIn);
-authRoutes.post('/forgot-password', authController.forgotPassword);
+authRoutes.post('/resend-verification', emailSendRateLimit, authController.resendVerification);
+authRoutes.post('/signin', loginIpRateLimit, loginEmailRateLimit, authController.signIn);
+authRoutes.post('/forgot-password', emailSendRateLimit, authController.forgotPassword);
 authRoutes.post('/reset-password', authController.resetPassword);
 
 // Google OAuth routes

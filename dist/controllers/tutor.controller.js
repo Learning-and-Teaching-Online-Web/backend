@@ -1,11 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.tutorController = void 0;
+const env_1 = require("../config/env");
 const tutor_repository_1 = require("../repositories/tutor.repository");
 const prisma_1 = require("../config/prisma");
 const tutor_service_1 = require("../services/tutor.service");
 exports.tutorController = {
-    // GET /tutors - Lấy tất cả giảng viên
+    // GET /tutors - Lấy tất cả gia sư
     async getAll(req, res) {
         try {
             const tutors = await tutor_repository_1.tutorRepository.findAll();
@@ -22,10 +23,10 @@ exports.tutorController = {
                 const courseMap = courses || [];
                 const bookingMap = bookings || [];
                 tutors.forEach((tutor) => {
-                    // Đếm số khóa học của giảng viên này
+                    // Đếm số khóa học của gia sư này
                     const tutorCourses = courseMap.filter((c) => c.tutor_id === tutor.tutor_id);
                     tutor.total_courses = tutorCourses.length;
-                    // Danh sách các course_id của giảng viên này
+                    // Danh sách các course_id của gia sư này
                     const tutorCourseIds = new Set(tutorCourses.map((c) => c.course_id));
                     // Đọc danh sách học viên đăng ký các khóa học này
                     const tutorBookings = bookingMap.filter((b) => tutorCourseIds.has(b.course_id));
@@ -40,7 +41,7 @@ exports.tutorController = {
             res.status(500).json({ success: false, error: error.message || 'Internal server error' });
         }
     },
-    // GET /tutors/:tutorId - Lấy chi tiết một giảng viên
+    // GET /tutors/:tutorId - Lấy chi tiết một gia sư
     async getById(req, res) {
         try {
             const tutorId = req.params.tutorId;
@@ -48,7 +49,7 @@ exports.tutorController = {
             if (!tutor) {
                 return res.status(404).json({ success: false, error: 'Tutor not found' });
             }
-            // Đếm khóa học của giảng viên này
+            // Đếm khóa học của gia sư này
             const courses = await prisma_1.prisma.course.findMany({
                 where: { tutor_id: tutorId },
                 select: { course_id: true }
@@ -186,6 +187,13 @@ exports.tutorController = {
     // Nạp tiền thủ công vào ví (Mock deposit — dùng cho dev/demo)
     async depositToWallet(req, res) {
         try {
+            if (!env_1.env.enableMockDeposit) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Tính năng nạp trực tiếp đang bị tắt. Vui lòng nạp tiền qua cổng ZaloPay.',
+                });
+                return;
+            }
             const userId = req.user?.id;
             if (!userId) {
                 res.status(401).json({ success: false, error: 'Xác thực tài khoản thất bại' });
@@ -212,8 +220,10 @@ exports.tutorController = {
                 data: {
                     user_id: userId,
                     amount: numericAmount,
-                    payment_method: 'mock',
-                    description: `Nạp tiền thủ công vào ví`,
+                    payment_method: 'wallet',
+                    category: 'wallet_deposit',
+                    direction: 'credit',
+                    description: `Nạp tiền vào ví gia sư`,
                     status: 'success',
                     paid_at: new Date(),
                 },

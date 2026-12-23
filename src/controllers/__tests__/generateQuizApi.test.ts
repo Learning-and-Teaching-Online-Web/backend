@@ -35,6 +35,8 @@ vi.mock('../../services/course.service', () => ({
 
 import { aiService, parseQuizAiResponse } from '../../services/ai.service';
 import { quizRepository } from '../../repositories/quiz.repository';
+import { courseService } from '../../services/course.service';
+import { CourseServiceError } from '../../types/lessonSummary.types';
 import { quizController } from '../quiz.controller';
 
 interface SanitizedQuizOption {
@@ -204,18 +206,22 @@ describe('Generate Quiz API & Flow Integration [BE-D08 + BE-D09]', () => {
     expect(res._json.data?.title).toBe('Kiểm tra React Hooks');
     expect(res._json.data?.questions).toHaveLength(2);
 
+    // Học viên nhận đề KHÔNG kèm đáp án đúng/giải thích (đáp án chỉ trả về sau khi nộp bài)
     res._json.data?.questions.forEach((question) => {
       expect(question.question_id).toBeTruthy();
       expect(question.options).toHaveLength(4);
       expect(question.question_text).toBeTruthy();
-      expect(question.explanation).toBeTruthy();
+      expect(question.explanation).toBeUndefined();
       question.options.forEach((opt) => {
         expect(opt.option_id).toBeTruthy();
+        expect(opt.is_correct).toBeUndefined();
       });
-
-      const correctOptions = question.options.filter((opt) => opt.is_correct);
-      expect(correctOptions).toHaveLength(1);
     });
+    expect(courseService.verifyCourseAccessForUser).toHaveBeenCalledWith(
+      'user-uuid-001',
+      'student',
+      'course-uuid-001'
+    );
 
     expect(quizRepository.findCourseById).toHaveBeenCalledWith('course-uuid-001');
     expect(aiService.generateQuizRawJson).toHaveBeenCalledWith({
@@ -302,6 +308,25 @@ describe('Generate Quiz API & Flow Integration [BE-D08 + BE-D09]', () => {
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(res._json.success).toBe(false);
+    expect(aiService.generateQuizRawJson).not.toHaveBeenCalled();
+    expect(quizRepository.saveQuizWithQuestions).not.toHaveBeenCalled();
+  });
+
+  it('Test Case 4b: sinh đề cả khóa khi chưa có quyền học khóa ➜ 403, không gọi AI và không lưu đề', async () => {
+    vi.mocked(quizRepository.findCourseById).mockResolvedValue({
+      course_id: 'course-uuid-001',
+      title: 'ReactJS Toàn Tập'
+    } as never);
+    vi.mocked(courseService.verifyCourseAccessForUser).mockRejectedValueOnce(
+      new CourseServiceError(403, 'Bạn cần đăng ký và thanh toán khóa học này')
+    );
+
+    const req = createMockRequest({ courseId: 'course-uuid-001' });
+    const res = createMockResponse();
+
+    await quizController.generateQuiz(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
     expect(aiService.generateQuizRawJson).not.toHaveBeenCalled();
     expect(quizRepository.saveQuizWithQuestions).not.toHaveBeenCalled();
   });

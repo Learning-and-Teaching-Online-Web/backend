@@ -7,12 +7,13 @@ const express_1 = require("express");
 const auth_controller_1 = require("../controllers/auth.controller");
 const auth_middleware_1 = require("../middlewares/auth.middleware");
 const google_strategy_1 = __importDefault(require("../config/google.strategy"));
+const rateLimit_middleware_1 = require("../middlewares/rateLimit.middleware");
 const authRoutes = (0, express_1.Router)();
 authRoutes.post('/signup', auth_controller_1.authController.signUp);
 authRoutes.get('/verify-email', auth_controller_1.authController.verifyEmail);
-authRoutes.post('/resend-verification', auth_controller_1.authController.resendVerification);
-authRoutes.post('/signin', auth_controller_1.authController.signIn);
-authRoutes.post('/forgot-password', auth_controller_1.authController.forgotPassword);
+authRoutes.post('/resend-verification', rateLimit_middleware_1.emailSendRateLimit, auth_controller_1.authController.resendVerification);
+authRoutes.post('/signin', rateLimit_middleware_1.loginIpRateLimit, rateLimit_middleware_1.loginEmailRateLimit, auth_controller_1.authController.signIn);
+authRoutes.post('/forgot-password', rateLimit_middleware_1.emailSendRateLimit, auth_controller_1.authController.forgotPassword);
 authRoutes.post('/reset-password', auth_controller_1.authController.resetPassword);
 // Google OAuth routes
 authRoutes.get('/google', (req, res, next) => {

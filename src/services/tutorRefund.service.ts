@@ -34,7 +34,9 @@ export function computeSuggestedRefund(totalAmount: number, totalUnits: number, 
 export function computeClawback(refundAmount: number, totalAmount: number, tutorReceived: number): number {
   if (totalAmount <= 0 || tutorReceived <= 0 || refundAmount <= 0) return 0;
   const value = Math.round((refundAmount * tutorReceived) / totalAmount);
-  return Math.min(value, Math.round(tutorReceived));
+  // Không thu hồi quá số gia sư đã nhận, và không quá số tiền thực hoàn cho học viên
+  // (booking từng bị cộng ví trùng có tutorReceived > totalAmount ➜ tỉ lệ > 100%).
+  return Math.min(value, Math.round(tutorReceived), Math.round(refundAmount));
 }
 
 // ---------------------------------------------------------------------------

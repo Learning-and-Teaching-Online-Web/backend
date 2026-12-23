@@ -117,6 +117,22 @@ describe('groundingGuard — chặn bịa', () => {
     expect(result.violations).toBe(2);
   });
 
+  it('C8: câu trả lời dạng danh sách ➜ giữ nguyên xuống dòng', () => {
+    const reply = 'Mình gợi ý các khóa sau:\n1. Toán 9 – 500.000đ.\n2. Lý 9 – 1.300.000đ.\n\nBạn xem thẻ bên dưới nhé.';
+    const result = groundingGuard(reply, allowed);
+
+    expect(result.reply).toBe(reply);
+    expect(result.violations).toBe(0);
+  });
+
+  it('C8: bỏ câu bịa trong danh sách nhưng vẫn giữ xuống dòng các dòng còn lại', () => {
+    const reply = 'Các khóa phù hợp:\n- Toán 9 – 500.000đ. Tỉ lệ đậu 95%.\n- Lý 9 – 1.300.000đ.\nĐang có khuyến mãi lớn.\nBạn xem thẻ bên dưới nhé.';
+    const result = groundingGuard(reply, allowed);
+
+    expect(result.reply).toBe('Các khóa phù hợp:\n- Toán 9 – 500.000đ.\n- Lý 9 – 1.300.000đ.\nBạn xem thẻ bên dưới nhé.');
+    expect(result.violations).toBe(2);
+  });
+
   it('"khóa miễn phí" là thông tin thật, không bị coi là khuyến mãi', () => {
     const result = groundingGuard('Khóa Python hiện là khóa miễn phí, bạn đăng ký ở trang khóa học.', allowed);
     expect(result.violations).toBe(0);

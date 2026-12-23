@@ -4,16 +4,26 @@ exports.documentController = void 0;
 const prisma_1 = require("../config/prisma");
 const tutor_repository_1 = require("../repositories/tutor.repository");
 const supabase_1 = require("../config/supabase");
+const course_service_1 = require("../services/course.service");
 exports.documentController = {
     // Get all lessons/documents for a course
     async getByCourse(req, res) {
         try {
             const courseId = req.params.courseId;
+            const viewer = req.user;
+            const canView = await course_service_1.courseService.canViewCourseMaterials(courseId, {
+                userId: typeof viewer?.id === 'string' ? viewer.id : undefined,
+                role: typeof viewer?.role === 'string' ? viewer.role : undefined
+            });
+            if (canView === null) {
+                res.status(404).json({ success: false, error: 'Không tìm thấy khóa học này' });
+                return;
+            }
             const documents = await prisma_1.prisma.document.findMany({
                 where: { course_id: courseId },
                 orderBy: { created_at: 'asc' }
             });
-            res.status(200).json({ success: true, data: documents });
+            res.status(200).json({ success: true, data: canView ? documents : (0, course_service_1.hideDocumentFileUrls)(documents) });
         }
         catch (error) {
             console.error('Error fetching course documents:', error);
@@ -41,7 +51,7 @@ exports.documentController = {
             }
             const tutor = await tutor_repository_1.tutorRepository.findByUserId(userId);
             if (!tutor) {
-                res.status(403).json({ success: false, error: 'Chỉ giảng viên mới có quyền đăng bài học' });
+                res.status(403).json({ success: false, error: 'Chỉ gia sư mới có quyền đăng bài học' });
                 return;
             }
             // Check course ownership

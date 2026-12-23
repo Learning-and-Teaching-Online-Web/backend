@@ -230,7 +230,9 @@ export const quizRepository = {
     return await prisma.quiz.findFirst({
       where: {
         lesson_id: lessonId,
-        status: 'published'
+        status: 'published',
+        // Chỉ đề Quiz chung chính thức (max_attempts = 0); bỏ qua đề luyện tập học viên tự sinh (max_attempts = 5)
+        max_attempts: 0
       },
       orderBy: { created_at: 'desc' },
       include: {
@@ -260,7 +262,8 @@ export const quizRepository = {
       where: {
         course_id: courseId,
         lesson_id: { not: null },
-        status: 'published'
+        status: 'published',
+        max_attempts: 0
       },
       orderBy: { created_at: 'desc' },
       select: {
@@ -296,7 +299,8 @@ export const quizRepository = {
     const res = await prisma.quiz.updateMany({
       where: {
         lesson_id: lessonId,
-        status: 'published'
+        status: 'published',
+        max_attempts: 0
       },
       data: {
         status: 'archived'

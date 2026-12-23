@@ -41,6 +41,12 @@ export function formatVndLabel(amount: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(Math.round(amount))}đ`;
 }
 
+/** Định dạng số dư ví: 0 ➜ "0đ" (số dư 0 không phải "Miễn phí"). */
+export function formatVndBalance(amount: number): string {
+  const value = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `${new Intl.NumberFormat('vi-VN').format(value)}đ`;
+}
+
 // ---------------------------------------------------------------------------
 // 1. Bảng giá tham khảo học Offline
 // ---------------------------------------------------------------------------
@@ -368,7 +374,7 @@ export function buildPurchaseAdvice(
     return {
       status: 'insufficient_funds',
       message:
-        `Học phí khóa "${course.title}" là ${formatVndLabel(amount)}, số dư ví của bạn là ${formatVndLabel(balance)} ` +
+        `Học phí khóa "${course.title}" là ${formatVndLabel(amount)}, số dư ví của bạn là ${formatVndBalance(balance)} ` +
         `nên còn thiếu ${formatVndLabel(shortfall)}. Hãy nạp thêm vào ví rồi thanh toán tại trang khóa học.`,
       shortfall,
       course_url: courseUrl,
@@ -381,7 +387,7 @@ export function buildPurchaseAdvice(
     status: 'ready',
     message:
       amount > 0
-        ? `Số dư ví ${formatVndLabel(balance)} đủ để thanh toán học phí ${formatVndLabel(amount)}.${pendingNote} Bạn vào trang khóa học để đăng ký và thanh toán.`
+        ? `Số dư ví ${formatVndBalance(balance)} đủ để thanh toán học phí ${formatVndLabel(amount)}.${pendingNote} Bạn vào trang khóa học để đăng ký và thanh toán.`
         : `Khóa "${course.title}" miễn phí. Bạn vào trang khóa học để đăng ký.`,
     course_url: courseUrl,
     cards: []

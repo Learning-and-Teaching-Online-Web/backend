@@ -14,6 +14,86 @@ async function runProtectionSettlement() {
   }
 }
 
+/**
+ * Khoản tiền giữ chỗ đã ở trạng thái REFUNDED nghĩa là đã có luồng nghiệp vụ hoàn tiền
+ * (hết hạn thanh toán, từ chối/hủy nhận lớp, hoặc yêu cầu hủy lớp RefundTicket).
+ * Mô tả giao dịch hoàn tiền mỗi luồng một khác, nên không thể chỉ dò theo mô tả.
+ * Coi là đã hoàn nếu tìm thấy giao dịch hoàn tiền (credit) cùng người nhận, cùng số tiền và:
+ *  - mô tả chứa mã lớp (MS:<class_code> hoặc mã lớp offline), hoặc
+ *  - ghi nhận cùng thời điểm với refunded_at của khoản tiền (trong 10 phút).
+ */
+async function findExistingRefundTx(payment: any, userId: string, refundAmt: number, classCodeTag: string) {
+  const codeConditions: any[] = [{ description: { contains: classCodeTag } }];
+  const offlineCode = payment.offline_class?.class_offline_code;
+  if (offlineCode) {
+    codeConditions.push({ description: { contains: String(offlineCode) } });
+  }
+
+  const orConditions: any[] = [{ OR: codeConditions }];
+  if (payment.refunded_at) {
+    const refundedAt = new Date(payment.refunded_at).getTime();
+    const windowMs = 10 * 60 * 1000;
+    orConditions.push({
+      paid_at: { gte: new Date(refundedAt - windowMs), lte: new Date(refundedAt + windowMs) },
+    });
+  }
+
+  return (prisma as any).transaction.findFirst({
+    where: {
+      user_id: userId,
+      amount: refundAmt,
+      payment_method: 'wallet',
+      OR: [{ category: 'refund' }, { direction: 'credit' }, { description: { contains: 'Hoàn' } }],
+      AND: [{ OR: orConditions }],
+      ...(payment.paid_at ? { created_at: { gte: payment.paid_at } } : {}),
+    },
+  });
+}
+
+/**
+ * Ghi nhận hoàn tiền bù đúng 1 lần: trong cùng transaction chỉ cập nhật khoản tiền khi nó vẫn ở đúng trạng thái
+ * đã đọc (PAID, hoặc REFUNDED với cùng refunded_at), rồi mới cộng ví. Nếu luồng khác (Admin, hết hạn, từ chối
+ * nhận lớp, lần quét khác) vừa xử lý khoản này thì bỏ qua, không cộng thêm.
+ */
+async function creditRepairRefundOnce(payment: any, userId: string, refundAmt: number, description: string) {
+  await (prisma as any).$transaction(async (tx: any) => {
+    const claim = await tx.offlineClassPayment.updateMany({
+      where: {
+        payment_id: payment.payment_id,
+        status: payment.status,
+        ...(payment.status === 'REFUNDED' ? { refunded_at: payment.refunded_at ?? null } : {}),
+      },
+      data: {
+        payer_user_id: userId,
+        status: 'REFUNDED',
+        refunded_amount: refundAmt,
+        refunded_at: new Date(),
+      },
+    });
+    if (claim.count === 0) {
+      console.warn(`[repairOrphanedEscrowRefunds] Payment ${payment.payment_id} đã được xử lý ở nơi khác, bỏ qua.`);
+      return;
+    }
+    await tx.wallet.upsert({
+      where: { user_id: userId },
+      update: { balance: { increment: refundAmt }, updated_at: new Date() },
+      create: { user_id: userId, balance: refundAmt, currency: 'VND' },
+    });
+    await tx.transaction.create({
+      data: {
+        user_id: userId,
+        amount: refundAmt,
+        payment_method: 'wallet',
+        category: 'refund',
+        direction: 'credit',
+        description,
+        status: 'success',
+        paid_at: new Date(),
+      },
+    });
+  });
+}
+
 export async function repairOrphanedEscrowRefunds() {
   try {
     // 1. Scan STUDENT_TUITION payments that are REFUNDED or (PAID on OPEN/CANCELLED/EXPIRED class)
@@ -30,6 +110,7 @@ export async function repairOrphanedEscrowRefunds() {
       },
       include: {
         transaction: true,
+        offline_class: { select: { class_offline_code: true } },
         class_request: {
           include: { student: { select: { user_id: true } } }
         }
@@ -62,50 +143,12 @@ export async function repairOrphanedEscrowRefunds() {
       const existingRefundTx =
         payment.status === 'PAID'
           ? null
-          : await (prisma as any).transaction.findFirst({
-              where: {
-                user_id: studentUserId,
-                amount: refundAmt,
-                payment_method: 'wallet',
-                AND: [
-                  { description: { contains: 'Hoàn tiền 100% học phí' } },
-                  { description: { contains: classCodeTag } },
-                ],
-                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
-              },
-            });
+          : await findExistingRefundTx(payment, studentUserId, refundAmt, classCodeTag);
 
       if (!existingRefundTx) {
         console.log(`[repairOrphanedEscrowRefunds] Repairing missing refund of ${refundAmt} VND for student ${studentUserId} (Payment: ${payment.payment_id})`);
 
-        await (prisma as any).$transaction([
-          (prisma as any).offlineClassPayment.update({
-            where: { payment_id: payment.payment_id },
-            data: {
-              payer_user_id: studentUserId,
-              status: 'REFUNDED',
-              refunded_amount: refundAmt,
-              refunded_at: new Date()
-            }
-          }),
-          (prisma as any).wallet.upsert({
-            where: { user_id: studentUserId },
-            update: { balance: { increment: refundAmt }, updated_at: new Date() },
-            create: { user_id: studentUserId, balance: refundAmt, currency: 'VND' }
-          }),
-          (prisma as any).transaction.create({
-            data: {
-              user_id: studentUserId,
-              amount: refundAmt,
-              payment_method: 'wallet',
-              category: 'refund',
-              direction: 'credit',
-              description: `Hoàn tiền 100% học phí tháng đầu escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp (tự động quét bù)`,
-              status: 'success',
-              paid_at: new Date()
-            }
-          })
-        ]);
+        await creditRepairRefundOnce(payment, studentUserId, refundAmt, `Hoàn tiền 100% học phí tháng đầu escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Gia sư từ chối/hủy nhận lớp (tự động quét bù)`);
       }
     }
 
@@ -123,6 +166,7 @@ export async function repairOrphanedEscrowRefunds() {
       },
       include: {
         transaction: true,
+        offline_class: { select: { class_offline_code: true } },
         class_request: {
           include: {
             applications: {
@@ -159,50 +203,12 @@ export async function repairOrphanedEscrowRefunds() {
       const existingRefundTx =
         payment.status === 'PAID'
           ? null
-          : await (prisma as any).transaction.findFirst({
-              where: {
-                user_id: tutorUserId,
-                amount: refundAmt,
-                payment_method: 'wallet',
-                AND: [
-                  { description: { contains: 'Hoàn tiền 100% phí nhận lớp' } },
-                  { description: { contains: tutorClassCodeTag } },
-                ],
-                ...(payment.paid_at ? { paid_at: { gte: payment.paid_at } } : {}),
-              },
-            });
+          : await findExistingRefundTx(payment, tutorUserId, refundAmt, tutorClassCodeTag);
 
       if (!existingRefundTx) {
         console.log(`[repairOrphanedEscrowRefunds] Repairing missing refund of ${refundAmt} VND for tutor ${tutorUserId} (Payment: ${payment.payment_id})`);
 
-        await (prisma as any).$transaction([
-          (prisma as any).offlineClassPayment.update({
-            where: { payment_id: payment.payment_id },
-            data: {
-              payer_user_id: tutorUserId,
-              status: 'REFUNDED',
-              refunded_amount: refundAmt,
-              refunded_at: new Date()
-            }
-          }),
-          (prisma as any).wallet.upsert({
-            where: { user_id: tutorUserId },
-            update: { balance: { increment: refundAmt }, updated_at: new Date() },
-            create: { user_id: tutorUserId, balance: refundAmt, currency: 'VND' }
-          }),
-          (prisma as any).transaction.create({
-            data: {
-              user_id: tutorUserId,
-              amount: refundAmt,
-              payment_method: 'wallet',
-              category: 'refund',
-              direction: 'credit',
-              description: `Hoàn tiền 100% phí nhận lớp escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Học viên từ chối/hủy nhận lớp (tự động quét bù)`,
-              status: 'success',
-              paid_at: new Date()
-            }
-          })
-        ]);
+        await creditRepairRefundOnce(payment, tutorUserId, refundAmt, `Hoàn tiền 100% phí nhận lớp escrow MS:${payment.class_request?.class_code || payment.payment_id.slice(0, 8)} do Học viên từ chối/hủy nhận lớp (tự động quét bù)`);
       }
     }
   } catch (err) {

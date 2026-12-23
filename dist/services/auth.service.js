@@ -3,17 +3,21 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.authService = void 0;
+exports.authService = exports.SUSPENDED_ACCOUNT_MESSAGE = void 0;
 const crypto_1 = __importDefault(require("crypto"));
 const user_repository_1 = require("../repositories/user.repository");
 const password_util_1 = require("../utils/password.util");
 const jwt_util_1 = require("../utils/jwt.util");
 const supabase_1 = require("../config/supabase");
 const email_service_1 = require("./email.service");
+exports.SUSPENDED_ACCOUNT_MESSAGE = 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.';
 exports.authService = {
     // Logic Đăng ký tài khoản (Tạo user + gửi email xác minh)
     async signUp(body) {
-        const { email, password, fullName, phone, gender, dateOfBirth, role } = body;
+        const { email, password, fullName, phone, gender, dateOfBirth, role, agreed_terms } = body ?? {};
+        if (agreed_terms === false || (agreed_terms !== undefined && typeof agreed_terms !== 'boolean')) {
+            throw new Error('Bạn cần đồng ý với Điều khoản và Chính sách để đăng ký tài khoản.');
+        }
         if (!email || !password || !fullName) {
             throw new Error('Email, mật khẩu và họ tên là bắt buộc');
         }
@@ -100,14 +104,18 @@ exports.authService = {
         if (!user.email_verified && user.social_provider !== 'google') {
             throw new Error('Email của bạn chưa được xác minh. Vui lòng kiểm tra email để kích hoạt tài khoản');
         }
-        if (!user.password && !user.social_provider) {
-            throw new Error('Tài khoản này chưa được thiết lập mật khẩu');
+        // Tài khoản chưa có mật khẩu (vd. đăng ký bằng Google) không được đăng nhập bằng mật khẩu
+        if (!user.password) {
+            throw new Error(user.social_provider === 'google'
+                ? 'Tài khoản này đăng ký bằng Google. Vui lòng đăng nhập bằng Google hoặc dùng "Quên mật khẩu" để đặt mật khẩu'
+                : 'Tài khoản này chưa được thiết lập mật khẩu');
         }
-        if (user.password) {
-            const isMatch = await password_util_1.passwordUtil.comparePassword(password, user.password);
-            if (!isMatch) {
-                throw new Error('Email hoặc mật khẩu không chính xác');
-            }
+        const isMatch = await password_util_1.passwordUtil.comparePassword(password, user.password);
+        if (!isMatch) {
+            throw new Error('Email hoặc mật khẩu không chính xác');
+        }
+        if (user.status === 'suspended') {
+            throw new Error(exports.SUSPENDED_ACCOUNT_MESSAGE);
         }
         // Tạo cặp token JWT (access_token: 2h, refresh_token: 7d)
         const tokenPayload = { userId: user.user_id, email: user.email, role: user.role, full_name: user.full_name };
@@ -170,6 +178,9 @@ exports.authService = {
         const fullName = googleProfile.displayName || email.split('@')[0];
         const existingUser = await user_repository_1.userRepository.findByEmail(email);
         if (existingUser) {
+            if (existingUser.status === 'suspended') {
+                throw new Error(exports.SUSPENDED_ACCOUNT_MESSAGE);
+            }
             // Cập nhật social_provider = 'google', social_id và email_verified = true
             await user_repository_1.userRepository.updateSocialInfo(existingUser.user_id, 'google', googleId);
             const tokenPayload = { userId: existingUser.user_id, email: existingUser.email, role: existingUser.role, full_name: existingUser.full_name || fullName };
@@ -197,8 +208,26 @@ exports.authService = {
     },
     // Hoàn tất đăng ký Google khi chọn role
     async completeGoogleSignup(data) {
-        const { email, fullName, role, googleId } = data;
-        if (!email || !fullName || !role) {
+        const { signupToken, role } = data || {};
+        // Chỉ cho phép tự đăng ký vai trò học viên hoặc gia sư (không bao giờ là admin)
+        if (role !== 'student' && role !== 'tutor') {
+            throw new Error('Vai trò đăng ký không hợp lệ');
+        }
+        if (!signupToken) {
+            throw new Error('Phiên đăng ký Google không hợp lệ. Vui lòng đăng nhập Google lại');
+        }
+        // Email/Google ID lấy từ token do server ký ở bước callback, không tin dữ liệu client gửi lên
+        let verified;
+        try {
+            verified = jwt_util_1.jwtUtil.verifyGoogleSignupToken(signupToken);
+        }
+        catch {
+            throw new Error('Phiên đăng ký Google không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập Google lại');
+        }
+        const email = verified.email;
+        const googleId = verified.googleId;
+        const fullName = verified.fullName || email.split('@')[0];
+        if (!email || !fullName) {
             throw new Error('Thông tin đăng ký Google chưa đầy đủ');
         }
         const existingUser = await user_repository_1.userRepository.findByEmail(email);
@@ -208,7 +237,7 @@ exports.authService = {
         const user = await user_repository_1.userRepository.createUser({
             email,
             full_name: fullName,
-            role: role || 'student',
+            role,
             social_provider: 'google',
             social_id: googleId || undefined
         });
@@ -249,10 +278,15 @@ exports.authService = {
             await user_repository_1.userRepository.deleteRefreshToken(refreshTokenInput);
             throw new Error('Refresh Token đã hết hạn, vui lòng đăng nhập lại');
         }
+        if (savedToken.user?.status === 'suspended') {
+            await user_repository_1.userRepository.deleteRefreshToken(refreshTokenInput);
+            throw new Error(exports.SUSPENDED_ACCOUNT_MESSAGE);
+        }
         const newAccessToken = jwt_util_1.jwtUtil.generateAccessToken({
             userId: decoded.userId,
             email: decoded.email,
-            role: decoded.role
+            role: decoded.role,
+            full_name: decoded.full_name
         });
         return {
             access_token: newAccessToken

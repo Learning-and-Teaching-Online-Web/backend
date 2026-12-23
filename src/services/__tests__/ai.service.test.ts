@@ -59,7 +59,8 @@ describe('aiService core Gemini setup', () => {
       contents: 'Hãy chào học viên',
       config: {
         systemInstruction: 'Bạn là trợ giảng thân thiện',
-        temperature: 0.2
+        temperature: 0.2,
+        abortSignal: expect.any(AbortSignal)
       }
     });
   });

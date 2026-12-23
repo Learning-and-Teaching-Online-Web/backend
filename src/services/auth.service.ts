@@ -126,15 +126,18 @@ export const authService = {
       throw new Error('Email của bạn chưa được xác minh. Vui lòng kiểm tra email để kích hoạt tài khoản');
     }
 
-    if (!user.password && !user.social_provider) {
-      throw new Error('Tài khoản này chưa được thiết lập mật khẩu');
+    // Tài khoản chưa có mật khẩu (vd. đăng ký bằng Google) không được đăng nhập bằng mật khẩu
+    if (!user.password) {
+      throw new Error(
+        user.social_provider === 'google'
+          ? 'Tài khoản này đăng ký bằng Google. Vui lòng đăng nhập bằng Google hoặc dùng "Quên mật khẩu" để đặt mật khẩu'
+          : 'Tài khoản này chưa được thiết lập mật khẩu'
+      );
     }
 
-    if (user.password) {
-      const isMatch = await passwordUtil.comparePassword(password, user.password);
-      if (!isMatch) {
-        throw new Error('Email hoặc mật khẩu không chính xác');
-      }
+    const isMatch = await passwordUtil.comparePassword(password, user.password);
+    if (!isMatch) {
+      throw new Error('Email hoặc mật khẩu không chính xác');
     }
 
     if (user.status === 'suspended') {
@@ -254,10 +257,30 @@ export const authService = {
   },
 
   // Hoàn tất đăng ký Google khi chọn role
-  async completeGoogleSignup(data: { email: string; fullName: string; role: 'student' | 'tutor'; googleId?: string }) {
-    const { email, fullName, role, googleId } = data;
+  async completeGoogleSignup(data: { signupToken?: string; fullName?: string; role: string }) {
+    const { signupToken, role } = data || ({} as { signupToken?: string; role: string });
 
-    if (!email || !fullName || !role) {
+    // Chỉ cho phép tự đăng ký vai trò học viên hoặc gia sư (không bao giờ là admin)
+    if (role !== 'student' && role !== 'tutor') {
+      throw new Error('Vai trò đăng ký không hợp lệ');
+    }
+
+    if (!signupToken) {
+      throw new Error('Phiên đăng ký Google không hợp lệ. Vui lòng đăng nhập Google lại');
+    }
+
+    // Email/Google ID lấy từ token do server ký ở bước callback, không tin dữ liệu client gửi lên
+    let verified;
+    try {
+      verified = jwtUtil.verifyGoogleSignupToken(signupToken);
+    } catch {
+      throw new Error('Phiên đăng ký Google không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập Google lại');
+    }
+    const email = verified.email;
+    const googleId = verified.googleId;
+    const fullName = verified.fullName || email.split('@')[0];
+
+    if (!email || !fullName) {
       throw new Error('Thông tin đăng ký Google chưa đầy đủ');
     }
 
@@ -269,7 +292,7 @@ export const authService = {
     const user: any = await userRepository.createUser({
       email,
       full_name: fullName,
-      role: role || 'student',
+      role,
       social_provider: 'google',
       social_id: googleId || undefined
     });
@@ -328,7 +351,8 @@ export const authService = {
     const newAccessToken = jwtUtil.generateAccessToken({
       userId: decoded.userId,
       email: decoded.email,
-      role: decoded.role
+      role: decoded.role,
+      full_name: decoded.full_name
     });
 
     return {

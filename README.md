@@ -102,8 +102,19 @@ SMTP_USER="your-email@gmail.com"
 SMTP_PASS="your-app-password"
 SMTP_FROM="no-reply@giasuonline.com"
 
-# Client URL
+# Client URL (cũng là tên miền duy nhất được CORS cho phép, ngoài localhost)
 FRONTEND_URL="http://localhost:5173"
+
+# Khóa ký JWT (BẮT BUỘC, server không khởi động nếu thiếu). Tạo bằng:
+# node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+JWT_ACCESS_SECRET="chuoi-ngau-nhien-dai"
+JWT_REFRESH_SECRET="chuoi-ngau-nhien-dai-khac"
+
+# Số tầng reverse proxy phía trước server khi deploy (vd 1). Bỏ trống khi chạy local.
+# TRUST_PROXY=1
+
+# Nạp tiền ảo để thử nghiệm (mặc định tắt). Không bật trên môi trường thật.
+# ENABLE_MOCK_DEPOSIT=true
 
 # Google OAuth 2.0 Credentials
 GOOGLE_CLIENT_ID="your-google-client-id"

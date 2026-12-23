@@ -27,7 +27,7 @@ export const tutorService = {
     if (!tutor) {
       throw new Error('Hồ sơ gia sư không tồn tại');
     }
-    const updated = await tutorRepository.updateBookingStatus(bookingId, status);
+    const updated = await tutorRepository.updateBookingStatus(bookingId, status, tutor.tutor_id);
     
     // Auto-generate class sessions if booking is approved
     if (status === 'confirmed') {

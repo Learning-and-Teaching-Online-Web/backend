@@ -93,6 +93,10 @@ describe('computeClawback', () => {
   it('gia sư chưa nhận gì ➜ 0', () => {
     expect(computeClawback(1_000, 2_000, 0)).toBe(0);
   });
+  it('không bao giờ thu hồi quá số tiền hoàn cho học viên (booking bị cộng ví trùng, gia sư nhận > học phí)', () => {
+    expect(computeClawback(1_000_000, 1_000_000, 1_800_000)).toBe(1_000_000);
+    expect(computeClawback(500_000, 1_000_000, 1_800_000)).toBe(500_000);
+  });
 });
 
 describe('refundBooking', () => {

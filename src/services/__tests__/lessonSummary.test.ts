@@ -48,7 +48,8 @@ vi.mock('../../config/env', () => ({
 vi.mock('../../config/prisma', () => ({
   prisma: {
     courseLesson: {
-      update: mockCourseLessonUpdate
+      // Kết quả AI chỉ được lưu có điều kiện (bài vẫn đang processing) ➜ updateMany
+      updateMany: mockCourseLessonUpdate
     }
   }
 }));
@@ -58,7 +59,10 @@ import {
   lessonSummaryService,
   extractYouTubeVideoId,
   buildVideoChunks,
-  parseYouTubeCaptionPayload
+  parseYouTubeCaptionPayload,
+  isNonPublicIpAddress,
+  recoverInterruptedLessonSummaries,
+  INTERRUPTED_SUMMARY_MESSAGE
 } from '../lessonSummary.service';
 
 const SAMPLE_OUTPUT = {
@@ -86,7 +90,7 @@ describe('lessonSummaryService [BE-SUM-01]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetGeminiClientCache();
-    mockCourseLessonUpdate.mockResolvedValue({});
+    mockCourseLessonUpdate.mockResolvedValue({ count: 1 });
     mockFilesDelete.mockResolvedValue({ id: 'mock-deleted' });
   });
 
@@ -181,7 +185,7 @@ describe('lessonSummaryService [BE-SUM-01]', () => {
     expect(mockGenerateContent).toHaveBeenCalledTimes(1);
     expect(mockCourseLessonUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { lesson_id: 'lesson-yt-cap-1' },
+        where: expect.objectContaining({ lesson_id: 'lesson-yt-cap-1', summary_status: 'processing' }),
         data: expect.objectContaining({
           summary_status: 'completed',
           summary_error: null,
@@ -346,7 +350,7 @@ describe('lessonSummaryService [BE-SUM-01]', () => {
 
     expect(mockCourseLessonUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { lesson_id: 'lesson-fail-1' },
+        where: expect.objectContaining({ lesson_id: 'lesson-fail-1', summary_status: 'processing' }),
         data: expect.objectContaining({
           summary_status: 'failed',
           summary_error: expect.stringContaining('429 Quota Exceeded')
@@ -377,5 +381,113 @@ describe('lessonSummaryService [BE-SUM-01]', () => {
     expect(result.summary_status).toBe('failed');
     expect(result.summary_error).toContain('This video is private');
     expect(mockGenerateContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('AI tóm tắt: các lỗi đã sửa', () => {
+  const publicLookup = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetGeminiClientCache();
+    mockCourseLessonUpdate.mockResolvedValue({ count: 1 });
+    mockFilesDelete.mockResolvedValue({ id: 'mock-deleted' });
+  });
+
+  it('nhận diện địa chỉ nội bộ / loopback / metadata cloud', () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1']) {
+      expect(isNonPublicIpAddress(ip)).toBe(true);
+    }
+    for (const ip of ['8.8.8.8', '93.184.216.34', '2606:4700::1111']) {
+      expect(isNonPublicIpAddress(ip)).toBe(false);
+    }
+  });
+
+  it('SSRF: link video trỏ vào dịch vụ metadata nội bộ ➜ failed, máy chủ không gọi ra ngoài', async () => {
+    const mockFetch = vi.fn() as unknown as typeof fetch;
+    const result = await lessonSummaryService.processLessonSummary(
+      { lessonId: 'lesson-ssrf-1', videoUrl: 'http://169.254.169.254/latest/meta-data/' },
+      { fetchImpl: mockFetch, lookupImpl: publicLookup }
+    );
+    expect(result.summary_status).toBe('failed');
+    expect(result.summary_error).toContain('nội bộ');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('SSRF: tên miền phân giải ra IP nội bộ ➜ chặn', async () => {
+    const mockFetch = vi.fn() as unknown as typeof fetch;
+    const result = await lessonSummaryService.processLessonSummary(
+      { lessonId: 'lesson-ssrf-2', videoUrl: 'https://internal.example.com/video.mp4' },
+      { fetchImpl: mockFetch, lookupImpl: async () => [{ address: '10.0.0.5', family: 4 }] }
+    );
+    expect(result.summary_status).toBe('failed');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('SSRF: link công khai chuyển hướng vào localhost ➜ chặn ở bước chuyển hướng', async () => {
+    const mockFetch = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:5432/' } })) as unknown as typeof fetch;
+    const result = await lessonSummaryService.processLessonSummary(
+      { lessonId: 'lesson-ssrf-3', videoUrl: 'https://cdn.example.com/video.mp4' },
+      { fetchImpl: mockFetch, lookupImpl: publicLookup }
+    );
+    expect(result.summary_status).toBe('failed');
+    expect(result.summary_error).toContain('nội bộ');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('link công khai hợp lệ: tải video theo luồng ra file tạm rồi phân tích, file tạm được xóa', async () => {
+    const mockFetch = vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { 'content-type': 'video/mp4' } })) as unknown as typeof fetch;
+    let uploadedPath = '';
+    mockFilesUpload.mockImplementation(async ({ file }: { file: string }) => {
+      uploadedPath = file;
+      expect((await fs.stat(file)).size).toBe(4);
+      return { name: 'files/remote-1', uri: 'https://generativelanguage.googleapis.com/files/remote-1', mimeType: 'video/mp4', state: FileState.ACTIVE };
+    });
+    mockFilesGet.mockResolvedValue({ name: 'files/remote-1', uri: 'https://generativelanguage.googleapis.com/files/remote-1', mimeType: 'video/mp4', state: FileState.ACTIVE });
+    mockGenerateContent.mockResolvedValue({ text: JSON.stringify(SAMPLE_OUTPUT) });
+
+    const result = await lessonSummaryService.processLessonSummary(
+      { lessonId: 'lesson-remote-1', videoUrl: 'https://cdn.example.com/video.mp4', durationSeconds: 600 },
+      { fetchImpl: mockFetch, lookupImpl: publicLookup, sleepImpl: async () => undefined }
+    );
+    expect(result.summary_status).toBe('completed');
+    expect(result.source_mode).toBe('remote_video_url');
+    expect(uploadedPath).not.toBe('');
+    await expect(fs.stat(uploadedPath)).rejects.toThrow();
+  });
+
+  it('gia sư đổi video / sửa tay trong lúc AI chạy ➜ kết quả cũ KHÔNG ghi đè', async () => {
+    mockCourseLessonUpdate.mockResolvedValue({ count: 0 }); // bài không còn ở trạng thái processing với video cũ
+    const captionsHtml = `<html><script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: 'OK' },
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: 'vi', baseUrl: 'https://www.youtube.com/api/timedtext?v=old12345678' }] } }
+    })};</script></html>`;
+    const mockFetch = vi.fn(async (input: string | URL | Request) =>
+      String(input).includes('youtube.com/watch')
+        ? createMockFetchResponse(captionsHtml)
+        : createMockFetchResponse(JSON.stringify({ events: [{ tStartMs: 0, segs: [{ utf8: 'Video cũ' }] }] }), 200, 'application/json')
+    ) as unknown as typeof fetch;
+    mockGenerateContent.mockResolvedValue({ text: JSON.stringify(SAMPLE_OUTPUT) });
+
+    const result = await lessonSummaryService.processLessonSummary(
+      { lessonId: 'lesson-race-1', videoUrl: 'https://www.youtube.com/watch?v=old12345678', expectedVideoUrl: 'https://www.youtube.com/watch?v=old12345678' },
+      { fetchImpl: mockFetch }
+    );
+
+    expect(result.summary_status).toBe('failed');
+    // Chỉ 1 lần ghi có điều kiện (bị từ chối); không ghi thêm trạng thái failed đè lên dữ liệu mới
+    expect(mockCourseLessonUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCourseLessonUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { lesson_id: 'lesson-race-1', summary_status: 'processing', video_url: 'https://www.youtube.com/watch?v=old12345678' }
+    }));
+  });
+
+  it('khởi động lại server: bài đang "processing" chuyển sang failed để tạo lại được', async () => {
+    mockCourseLessonUpdate.mockResolvedValue({ count: 2 });
+    await expect(recoverInterruptedLessonSummaries()).resolves.toBe(2);
+    expect(mockCourseLessonUpdate).toHaveBeenCalledWith({
+      where: { summary_status: 'processing' },
+      data: expect.objectContaining({ summary_status: 'failed', summary_error: INTERRUPTED_SUMMARY_MESSAGE })
+    });
   });
 });
