@@ -385,13 +385,38 @@ export const bookingService = {
     const platformFee = computePercentAmount(totalAmount, policy.platformFeePercent);
     const tutorShare = totalAmount - platformFee;
 
-    // 5. Execute transaction
+    // 5. Execute atomic transaction (guards against concurrent double-click)
     const updatedBooking = await prisma.$transaction(async (tx) => {
-      // Deduct student wallet
-      await tx.wallet.update({
-        where: { user_id: userId },
+      const claimedBooking = await tx.booking.updateMany({
+        where: {
+          booking_id: bookingId,
+          payment_status: { notIn: ['paid', 'refunded'] },
+          status: { notIn: ['cancelled', 'refunded'] }
+        },
+        data: {
+          payment_status: 'paid',
+          status: 'confirmed',
+          platform_fee: platformFee,
+          updated_at: new Date()
+        }
+      });
+
+      if (claimedBooking.count !== 1) {
+        throw new Error('Đơn đăng ký này đã được thanh toán hoặc đã thay đổi trạng thái.');
+      }
+
+      // Atomic conditional debit on student wallet
+      const debited = await tx.wallet.updateMany({
+        where: {
+          user_id: userId,
+          balance: { gte: totalAmount }
+        },
         data: { balance: { decrement: totalAmount }, updated_at: new Date() }
       });
+
+      if (debited.count !== 1) {
+        throw new Error('Số dư ví học viên không đủ. Vui lòng nạp thêm tiền.');
+      }
 
       // Credit tutor wallet
       const tutorUserId = booking.course.tutor.user_id;
@@ -444,15 +469,8 @@ export const bookingService = {
         });
       }
 
-      // Update booking status to paid & confirmed
-      return await tx.booking.update({
-        where: { booking_id: bookingId },
-        data: {
-          payment_status: 'paid',
-          status: 'confirmed',
-          platform_fee: platformFee,
-          updated_at: new Date()
-        }
+      return await tx.booking.findUnique({
+        where: { booking_id: bookingId }
       });
     });
 
