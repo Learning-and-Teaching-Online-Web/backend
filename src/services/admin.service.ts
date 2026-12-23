@@ -268,11 +268,29 @@ export const adminService = {
     };
   },
 
-  async updatePayoutStatus(payoutId: string, status: string, adminId?: string) {
+  async updatePayoutStatus(payoutId: string, status: string, adminId?: string, adminNote?: string) {
     if (!Object.values(PayoutStatus).includes(status as PayoutStatus)) {
       throw new Error('Trạng thái rút tiền không hợp lệ');
     }
-    return await adminRepository.updatePayoutStatus(payoutId, status as PayoutStatus, adminId);
+    return await adminRepository.updatePayoutStatus(payoutId, status as PayoutStatus, adminId, adminNote);
+  },
+
+  async getCommissionLogs(query: any) {
+    const filters = {
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 10,
+      search: typeof query.search === 'string' ? query.search.trim() : undefined,
+      sourceType: typeof query.sourceType === 'string' ? query.sourceType.trim() : undefined,
+      status: typeof query.status === 'string' ? query.status.trim() : undefined,
+    };
+    const { logs, total, summary } = await adminRepository.getCommissionLogs(filters);
+    return {
+      logs,
+      total,
+      summary,
+      page: filters.page,
+      limit: filters.limit,
+    };
   },
 
   async getPolicies() {

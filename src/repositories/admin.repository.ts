@@ -844,7 +844,7 @@ export const adminRepository = {
     return { payouts: mappedPayouts, total };
   },
 
-  async updatePayoutStatus(payoutId: string, status: PayoutStatus, adminId?: string) {
+  async updatePayoutStatus(payoutId: string, status: PayoutStatus, adminId?: string, adminNote?: string) {
     return await (prisma as any).$transaction(async (tx: any) => {
       const payout = await tx.payout.findUnique({
         where: { payout_id: payoutId }
@@ -891,10 +891,12 @@ export const adminRepository = {
         });
       }
 
+      const trimmedNote = typeof adminNote === 'string' && adminNote.trim() ? adminNote.trim() : null;
       const updatedPayout = await tx.payout.update({
         where: { payout_id: payoutId },
         data: {
           status,
+          ...(trimmedNote !== null ? { admin_note: trimmedNote } : {}),
           processed_by: adminId,
           processed_at: new Date()
         }
@@ -902,5 +904,160 @@ export const adminRepository = {
 
       return updatedPayout;
     });
+  },
+
+  async getCommissionLogs(filters: {
+    page: number;
+    limit: number;
+    search?: string;
+    sourceType?: string;
+    status?: string;
+  }) {
+    const page = filters.page || 1;
+    const limit = filters.limit || 10;
+    const skip = (page - 1) * limit;
+
+    const whereClause: any = {};
+
+    if (
+      filters.sourceType &&
+      ['COURSE_COMMISSION', 'OFFLINE_PLACEMENT_FEE', 'REFUND_PENALTY'].includes(filters.sourceType)
+    ) {
+      whereClause.source_type = filters.sourceType;
+    }
+
+    if (filters.status && ['RECORDED', 'REVERSED'].includes(filters.status)) {
+      whereClause.status = filters.status;
+    }
+
+    if (filters.search) {
+      const q = filters.search.trim();
+      if (q) {
+        const cleanCode = q.replace(/^MS:\s*/i, '').trim();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q);
+        const orConditions: any[] = [
+          { reference_code: { contains: q, mode: 'insensitive' } },
+          { description: { contains: q, mode: 'insensitive' } },
+          { source_user: { email: { contains: q, mode: 'insensitive' } } },
+          { source_user: { student_profile: { full_name: { contains: q, mode: 'insensitive' } } } },
+          { source_user: { tutor_profile: { full_name: { contains: q, mode: 'insensitive' } } } },
+          { booking: { course: { title: { contains: q, mode: 'insensitive' } } } },
+          { offline_class: { class_offline_code: { contains: cleanCode, mode: 'insensitive' } } },
+        ];
+        if (cleanCode && cleanCode !== q) {
+          orConditions.push({ reference_code: { contains: cleanCode, mode: 'insensitive' } });
+        }
+        if (isUuid) {
+          orConditions.unshift({ log_id: q }, { booking_id: q }, { offline_class_id: q });
+        }
+        whereClause.OR = orConditions;
+      }
+    }
+
+    const [logs, total, groupedSummary, reversedCount] = await Promise.all([
+      (prisma as any).platformCommissionLog.findMany({
+        where: whereClause,
+        include: {
+          source_user: {
+            select: {
+              user_id: true,
+              email: true,
+              role: true,
+              student_profile: { select: { full_name: true, student_code: true } },
+              tutor_profile: { select: { full_name: true, tutor_code: true } },
+              admin_profile: { select: { full_name: true } },
+            },
+          },
+          booking: {
+            select: {
+              booking_id: true,
+              course: { select: { title: true, type: true } },
+            },
+          },
+          offline_class: {
+            select: {
+              class_id: true,
+              class_offline_code: true,
+              student_name: true,
+            },
+          },
+        },
+        orderBy: [{ occurred_at: 'desc' }, { created_at: 'desc' }],
+        skip,
+        take: limit,
+      }),
+      (prisma as any).platformCommissionLog.count({ where: whereClause }),
+      (prisma as any).platformCommissionLog.groupBy({
+        by: ['source_type'],
+        where: { status: 'RECORDED' },
+        _sum: { commission_amount: true },
+        _count: { log_id: true },
+      }),
+      (prisma as any).platformCommissionLog.count({ where: { status: 'REVERSED' } }),
+    ]);
+
+    const summary = {
+      totalRecorded: 0,
+      courseCommission: 0,
+      offlineCommission: 0,
+      penaltyRevenue: 0,
+      recordedCount: 0,
+      reversedCount,
+    };
+
+    for (const row of groupedSummary || []) {
+      const amt = Number(row._sum?.commission_amount || 0);
+      const cnt = Number(row._count?.log_id || 0);
+      summary.totalRecorded += amt;
+      summary.recordedCount += cnt;
+      if (row.source_type === 'COURSE_COMMISSION') summary.courseCommission = amt;
+      if (row.source_type === 'OFFLINE_PLACEMENT_FEE') summary.offlineCommission = amt;
+      if (row.source_type === 'REFUND_PENALTY') summary.penaltyRevenue = amt;
+    }
+
+    const mappedLogs = (logs || []).map((item: any) => {
+      const user = item.source_user;
+      const fullName =
+        user?.tutor_profile?.full_name ||
+        user?.student_profile?.full_name ||
+        user?.admin_profile?.full_name ||
+        '';
+      const userCode =
+        user?.tutor_profile?.tutor_code ||
+        user?.student_profile?.student_code ||
+        null;
+
+      return {
+        log_id: item.log_id,
+        source_type: item.source_type,
+        status: item.status,
+        booking_id: item.booking_id,
+        offline_class_id: item.offline_class_id,
+        refund_ticket_id: item.refund_ticket_id,
+        reference_code: item.reference_code,
+        gross_amount: Number(item.gross_amount || 0),
+        commission_rate: Number(item.commission_rate || 0),
+        commission_amount: Number(item.commission_amount || 0),
+        description: item.description,
+        reversed_at: item.reversed_at,
+        reversed_reason: item.reversed_reason,
+        occurred_at: item.occurred_at,
+        created_at: item.created_at,
+        source_user: user
+          ? {
+              user_id: user.user_id,
+              email: user.email,
+              role: user.role,
+              full_name: fullName,
+              code: userCode,
+            }
+          : null,
+        course_title: item.booking?.course?.title || null,
+        course_type: item.booking?.course?.type || null,
+        class_offline_code: item.offline_class?.class_offline_code || null,
+      };
+    });
+
+    return { logs: mappedLogs, total, summary };
   }
 };

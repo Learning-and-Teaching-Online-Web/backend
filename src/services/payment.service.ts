@@ -4,6 +4,7 @@ import { prisma } from '../config/prisma';
 import { bookingRepository } from '../repositories/booking.repository';
 import { bookingService } from './booking.service';
 import { computePercentAmount, getPolicySettings } from './systemConfig.service';
+import { platformCommissionService } from './platformCommission.service';
 import {
   buildCreateOrderMac,
   buildQueryOrderMac,
@@ -582,6 +583,19 @@ export const paymentService = {
             status: 'success',
             paid_at: new Date(),
           },
+        });
+      }
+
+      // Record platform commission log for ZaloPay course booking
+      if (platformFee > 0) {
+        await platformCommissionService.recordCourseCommission(tx, {
+          bookingId,
+          sourceUserId: existingTx.user_id,
+          courseTitle: resolvedCourseTitle,
+          grossAmount: amount,
+          commissionAmount: platformFee,
+          commissionRate: platformFeePercent,
+          occurredAt: new Date(),
         });
       }
 

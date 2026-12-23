@@ -33,6 +33,7 @@ adminRoutes.patch('/lessons/:lessonId/review', adminController.reviewLesson);
 
 // 5. Payment & Payouts management
 adminRoutes.get('/transactions', adminController.getTransactions);
+adminRoutes.get('/commission-logs', adminController.getCommissionLogs);
 adminRoutes.get('/payouts', adminController.getPayouts);
 adminRoutes.patch('/payouts/:payoutId/status', adminController.updatePayoutStatus);
 
